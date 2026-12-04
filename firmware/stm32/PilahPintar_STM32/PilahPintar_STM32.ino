@@ -45,6 +45,15 @@ HardwareSerial EspSerial(PIN_ESP_RX, PIN_ESP_TX);
 #endif
 pp_reader_t reader;
 
+// Log debug lewat USB, hanya aktif bila Tools -> USB support = "CDC (generic
+// 'Serial' supersede U(S)ART)". Tanpa CDC, makro ini kosong dan jalur UART ke
+// ESP32 (EspSerial) tidak terpengaruh.
+#if defined(USBCON) && defined(USBD_USE_CDC)
+#define USB_LOG 1
+#else
+#define USB_LOG 0
+#endif
+
 struct Motor {
   int pwm;
   int in1;
@@ -76,6 +85,12 @@ void sendFrame(const char *type, const char *f0 = nullptr, const char *f1 = null
   char frame[PP_MAX_LINE + 8];
   const size_t len = pp_build(frame, sizeof frame, type, fields, n);
   if (len > 0) EspSerial.write((const uint8_t *)frame, len);
+#if USB_LOG
+  if (len > 0) {
+    Serial.print("[TX ke ESP32] ");
+    Serial.write((const uint8_t *)frame, len);  // frame sudah diakhiri '\n'
+  }
+#endif
 }
 
 void sendStatus() {
@@ -213,6 +228,15 @@ void checkSafety() {
 // ---------------------------------------------------------------------------
 void handleMessage(const pp_msg_t &m) {
   lastRxMs = millis();
+#if USB_LOG
+  Serial.print("[RX dari ESP32] $");
+  Serial.print(m.type);
+  for (uint8_t i = 0; i < m.nfields; i++) {
+    Serial.print(',');
+    Serial.print(pp_field(&m, i));
+  }
+  Serial.println();
+#endif
   if (pp_is(&m, "PING")) return;
 
   if (pp_is(&m, "CMD")) {
@@ -289,6 +313,11 @@ void setup() {
   EspSerial.begin(ESP_BAUD);
   pp_reader_init(&reader);
   lastRxMs = millis();
+#if USB_LOG
+  Serial.begin(115200);
+  Serial.println("[STM32] PilahPintar siap. Status $STS dikirim ke ESP32 tiap 1 s.");
+  Serial.println("[STM32] Kode gangguan: 0 normal, 1 arus, 2 macet, 3 e-stop, 4 link, 5 tunggu RESET");
+#endif
 }
 
 void loop() {

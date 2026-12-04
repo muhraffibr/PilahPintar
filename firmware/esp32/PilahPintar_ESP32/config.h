@@ -251,7 +251,7 @@
 // Rekam & olah lognya dengan tools/network_test (lihat README di folder itu).
 // ---------------------------------------------------------------------------
 #ifndef NETWORK_TEST_MODE
-#define NETWORK_TEST_MODE 1
+#define NETWORK_TEST_MODE 0
 #endif
 #define TEST_EVENT_INTERVAL_MS 5000
 #ifndef NET_LOG

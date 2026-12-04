@@ -113,7 +113,13 @@ def main():
            "| Koneksi | Mean | SD | Median | P95 | n |", "|---|---|---|---|---|---|",
            fmt_row("Dipakai ulang", stats(reused)), fmt_row("Baru (handshake TLS)", stats(fresh))]
     if e1:
-        hours = (max(r["epoch"] for r in e1) - min(r["epoch"] for r in e1)) / 3.6e6
+        # Jumlahkan durasi tiap file agar jeda di antara beberapa rekaman E1 tidak ikut terhitung.
+        hours = 0.0
+        for label, rows in data.items():
+            if label.upper().startswith("E1"):
+                ep = [r["epoch"] for r in net_records(rows)]
+                if ep:
+                    hours += (max(ep) - min(ep)) / 3.6e6
         if hours > 0:
             md += ["", f"Durasi E1: {hours * 60:.1f} menit, {len(e1)} request "
                        f"({len(e1) / hours:.0f} request/jam, setara {len(e1) / hours * 24:.0f} request/hari)."]
@@ -131,7 +137,8 @@ def main():
         v = np.sort([r["ms"] for r in e1 if r["method"] == method and r["node"] == node and ok(r["code"])])
         if v.size:
             ax.plot(v, np.arange(1, v.size + 1) / v.size, ls, color="black", lw=0.9, label=f"{method} {node}")
-    ax.set_xlabel("Request latency (ms)")
+    ax.set_xscale("log")  # ekor latensi (beberapa detik) tidak menekan bagian utama kurva
+    ax.set_xlabel("Request latency (ms, log scale)")
     ax.set_ylabel("Cumulative probability")
     ax.set_ylim(0, 1.01)
     ax.grid(True, lw=0.3, color="0.8")
@@ -219,7 +226,7 @@ def main():
         ax2 = ax.twinx()
         ax2.plot(rssi, [x["fail"] for x in e5], "s--", color="0.45", ms=3, lw=0.9, label="Failure rate")
         ax2.set_ylabel("Failed requests (%)")
-        ax2.set_ylim(bottom=0)
+        ax2.set_ylim(0, max(1.0, 1.2 * max(x["fail"] for x in e5)))  # skala wajar walau 0% gagal
         lines = ax.get_legend_handles_labels()[0] + ax2.get_legend_handles_labels()[0]
         labels = ax.get_legend_handles_labels()[1] + ax2.get_legend_handles_labels()[1]
         ax.legend(lines, labels, frameon=False, fontsize=7, loc="upper right")

@@ -54,6 +54,9 @@ app.*.map.json
 firebase_config.json
 firmware/esp32/PilahPintar_ESP32/secrets.h
 
+# Hasil compile Arduino IDE (biner memuat isi secrets.h)
+firmware/**/build/
+
 # Konfigurasi lokal Claude Code
 .claude/
 

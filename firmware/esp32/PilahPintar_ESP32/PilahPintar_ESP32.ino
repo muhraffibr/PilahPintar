@@ -484,7 +484,58 @@ void pollSettings() {
   settingsLoaded = true;
 }
 
+// Diagnosis Wi-Fi: alasan terakhir putus/gagal (diisi dari event Wi-Fi).
+volatile uint8_t lastWifiReason = 0;
+volatile bool wifiReasonPending = false;
+
+void onWifiDisconnected(WiFiEvent_t, WiFiEventInfo_t info) {
+  const uint8_t r = info.wifi_sta_disconnected.reason;
+  // 8 dan 36 = ESP32 sendiri yang memutus (saat mencoba ulang), bukan
+  // penyebab gagal. Jangan sampai menimpa alasan yang sebenarnya.
+  if (r == WIFI_REASON_ASSOC_LEAVE || r == WIFI_REASON_STA_LEAVING) return;
+  lastWifiReason = r;
+  wifiReasonPending = true;
+}
+
+const char *wifiReasonHint(uint8_t r) {
+  switch (r) {
+    case WIFI_REASON_NO_AP_FOUND:
+      return "SSID tidak terlihat: cek nama persis (huruf besar/kecil, spasi) dan pastikan "
+             "hotspot memakai pita 2,4 GHz (ESP32 tidak bisa 5 GHz)";
+    case WIFI_REASON_AUTH_FAIL:
+    case WIFI_REASON_4WAY_HANDSHAKE_TIMEOUT:
+    case WIFI_REASON_HANDSHAKE_TIMEOUT:
+    case WIFI_REASON_AUTH_EXPIRE:
+      return "kata sandi salah, atau keamanan hotspot WPA3-only (ubah ke WPA2-Personal)";
+    case WIFI_REASON_ASSOC_TOOMANY:
+      return "hotspot penuh: kurangi perangkat yang tersambung";
+    case WIFI_REASON_BEACON_TIMEOUT:
+      return "sinyal hilang: dekatkan HP ke ESP32";
+    default:
+      return "";
+  }
+}
+
+// Daftar jaringan yang terlihat ESP32 (hanya 2,4 GHz). Dipanggil saat SSID
+// tidak ditemukan, supaya kelihatan apakah hotspot memang terdeteksi.
+void printVisibleNetworks() {
+  const int n = WiFi.scanNetworks(false, true);
+  Serial.printf("[WIFI] jaringan 2,4 GHz yang terlihat: %d\n", n < 0 ? 0 : n);
+  for (int i = 0; i < n && i < 12; i++) {
+    Serial.printf("       \"%s\"  rssi=%d dBm  ch=%d%s\n", WiFi.SSID(i).c_str(), WiFi.RSSI(i),
+                  WiFi.channel(i), WiFi.SSID(i) == WIFI_SSID ? "  <- cocok" : "");
+  }
+  WiFi.scanDelete();
+}
+
 void maintainWifi() {
+  if (wifiReasonPending) {
+    wifiReasonPending = false;
+    const uint8_t r = lastWifiReason;
+    const char *hint = wifiReasonHint(r);
+    Serial.printf("[WIFI] gagal/putus: alasan %u (%s)%s%s\n", r,
+                  WiFi.disconnectReasonName((wifi_err_reason_t)r), hint[0] ? " -> " : "", hint);
+  }
 #if NET_LOG
   static bool wasConnected = false;
   const bool connectedNow = WiFi.status() == WL_CONNECTED;
@@ -496,10 +547,13 @@ void maintainWifi() {
   }
 #endif
   if (WiFi.status() == WL_CONNECTED) return;
-  if (millis() - lastWifiAttemptMs < 10000 && lastWifiAttemptMs != 0) return;
+  // Satu percobaan diberi waktu 15 s (jabat tangan WPA2 ke hotspot HP bisa
+  // beberapa detik); percobaan ulang hanya dari sini, bukan auto-reconnect core.
+  if (millis() - lastWifiAttemptMs < 15000 && lastWifiAttemptMs != 0) return;
   lastWifiAttemptMs = millis();
-  Serial.printf("[WIFI] menyambung ke %s ...\n", WIFI_SSID);
   WiFi.disconnect();
+  if (lastWifiReason == WIFI_REASON_NO_AP_FOUND) printVisibleNetworks();
+  Serial.printf("[WIFI] menyambung ke \"%s\" ...\n", WIFI_SSID);
   WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
 }
 
@@ -584,7 +638,9 @@ void setup() {
 #endif
 
   WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(true);
+  WiFi.setAutoReconnect(false);  // percobaan ulang diatur maintainWifi()
+  WiFi.setSleep(false);          // hotspot HP sering bermasalah dengan modem sleep
+  WiFi.onEvent(onWifiDisconnected, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
   maintainWifi();
   configTime(0, 0, "pool.ntp.org", "time.google.com");  // epoch UTC
 
