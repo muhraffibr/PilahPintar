@@ -48,6 +48,13 @@ class SystemStatusCard extends StatelessWidget {
           StatusTone.good,
           '${c.countBinsAt(BinLevel.almostFull)} tempat sampah hampir penuh.',
         ),
+      OverallState.online when !c.allBinsFresh => (
+          'ONLINE',
+          StatusTone.good,
+          c.anyBinFresh
+              ? 'Sebagian sensor tempat sampah tidak mengirim data.'
+              : 'Sensor tempat sampah tidak mengirim data.',
+        ),
       _ => (
           'ONLINE',
           StatusTone.good,
@@ -59,7 +66,8 @@ class SystemStatusCard extends StatelessWidget {
       OverallState.full => const StatusPill(label: 'Full', tone: StatusTone.critical),
       OverallState.warning =>
         const StatusPill(label: 'Warning', tone: StatusTone.warning),
-      OverallState.online => const StatusPill(label: 'Normal', tone: StatusTone.good),
+      OverallState.online when c.allBinsFresh =>
+        const StatusPill(label: 'Normal', tone: StatusTone.good),
       _ => null,
     };
 

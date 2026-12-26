@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_database/firebase_database.dart';
 import 'package:flutter/foundation.dart';
@@ -150,6 +151,14 @@ void backgroundMonitorCallback() {
 class _MonitorTaskHandler extends TaskHandler {
   MonitoringController? _controller;
   String _lastText = '';
+  StreamSubscription<DatabaseEvent>? _role;
+  StreamSubscription<User?>? _auth;
+
+  void _stop() {
+    _controller?.dispose();
+    _controller = null;
+    unawaited(BackgroundMonitor.stop());
+  }
 
   @override
   Future<void> onStart(DateTime timestamp, TaskStarter starter) async {
@@ -157,6 +166,14 @@ class _MonitorTaskHandler extends TaskHandler {
     Intl.defaultLocale = 'id_ID';
     await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
 
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return _stop();
+    final role = FirebaseDatabase.instance.ref('operators/${user.uid}');
+    try {
+      if ((await role.get()).value != true) return _stop();
+    } catch (_) {
+      return _stop();
+    }
     final notifications = NotificationService(requestPermission: false);
     await notifications.init();
     final controller = MonitoringController(
@@ -165,6 +182,12 @@ class _MonitorTaskHandler extends TaskHandler {
     )..start();
     controller.addListener(() => _updateServiceText(controller));
     _controller = controller;
+    _auth = FirebaseAuth.instance.authStateChanges().listen((u) {
+      if (u?.uid != user.uid) _stop();
+    });
+    _role = role.onValue.listen((event) {
+      if (event.snapshot.value != true) _stop();
+    }, onError: (Object _) => _stop());
   }
 
   /// Ringkasan kondisi di notifikasi tetap, mis. "Penuh: Logam".
@@ -178,13 +201,15 @@ class _MonitorTaskHandler extends TaskHandler {
       }
     }
     final String text;
-    if (!c.deviceOnline) {
-      text = 'Perangkat tidak mengirim data.';
+    if (!c.anyBinFresh) {
+      text = 'Sensor tempat sampah tidak mengirim data.';
     } else if (full.isNotEmpty) {
       text = 'Penuh: ${full.join(', ')}'
           '${almost.isEmpty ? '' : ' · Hampir penuh: ${almost.join(', ')}'}';
     } else if (almost.isNotEmpty) {
       text = 'Hampir penuh: ${almost.join(', ')}';
+    } else if (!c.allBinsFresh) {
+      text = 'Sebagian sensor tempat sampah tidak mengirim data.';
     } else {
       text = 'Semua tempat sampah normal.';
     }
@@ -206,6 +231,8 @@ class _MonitorTaskHandler extends TaskHandler {
 
   @override
   Future<void> onDestroy(DateTime timestamp, bool isTimeout) async {
+    await _auth?.cancel();
+    await _role?.cancel();
     _controller?.dispose();
     _controller = null;
   }

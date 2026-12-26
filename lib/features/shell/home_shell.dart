@@ -13,7 +13,7 @@ import '../notifications/notification_panel_screen.dart';
 import '../settings/settings_screen.dart';
 
 /// Navigasi utama: Dashboard · Riwayat · Pengaturan (PRD §4).
-/// Aplikasi langsung membuka Dashboard — tanpa login.
+/// Dashboard tersedia setelah login operator atau dalam mode simulasi.
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key});
 

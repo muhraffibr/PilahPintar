@@ -3,7 +3,7 @@ description: >-
   Aplikasi mobile untuk memantau dan mengendalikan sistem pemilah sampah
   otomatis berbasis IoT SMA Negeri 1 Bandung.
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.0.0+4
 
 environment:
   sdk: ^3.10.0
@@ -25,6 +25,7 @@ dependencies:
 
   # Backend: Firebase Realtime Database
   firebase_core: ^4.15.0
+  firebase_auth: ^6.7.1
   firebase_database: ^12.6.0
 
   # Push notification lokal (peringatan kapasitas, koneksi, error)

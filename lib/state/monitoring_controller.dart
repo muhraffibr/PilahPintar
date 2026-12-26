@@ -124,6 +124,7 @@ class MonitoringController extends ChangeNotifier {
 
   bool _deviceOnline = false;
   bool _deviceEverOnline = false;
+  Set<WasteCategory> _freshBins = const {};
   bool _baselineReady = false;
   final Map<WasteCategory, BinLevel> _alertedLevel = {};
 
@@ -230,6 +231,7 @@ class MonitoringController extends ChangeNotifier {
     _bins = {for (final b in bins) b.category: b};
     _binsLoaded = true;
     _markSynced();
+    _evaluateBinFreshness();
     _evaluateBinAlerts();
     _notify();
   }
@@ -270,11 +272,16 @@ class MonitoringController extends ChangeNotifier {
   void _onBackend(bool connected) {
     _backendConnected = connected;
     _evaluateDevice();
+    if (_evaluateBinFreshness()) _evaluateBinAlerts();
     _notify();
   }
 
   void _onTick() {
     var changed = _evaluateDevice();
+    if (_evaluateBinFreshness()) {
+      _evaluateBinAlerts();
+      changed = true;
+    }
     final today = startOfDay(_clock());
     if (today != _todayStart) {
       _todayStart = today;
@@ -324,6 +331,24 @@ class MonitoringController extends ChangeNotifier {
     return true;
   }
 
+  bool _isBinFresh(WasteBin bin) {
+    if (!_backendConnected) return false;
+    final last = bin.lastUpdated;
+    if (last == null) return false;
+    return _serverNow.difference(last) <= AppConfig.binStaleAfter;
+  }
+
+  /// Mengembalikan `true` bila ada tempat sampah yang berubah segar/lama.
+  bool _evaluateBinFreshness() {
+    final fresh = {
+      for (final b in _bins.values)
+        if (_isBinFresh(b)) b.category,
+    };
+    if (setEquals(fresh, _freshBins)) return false;
+    _freshBins = fresh;
+    return true;
+  }
+
   void _detectAbnormalStop(SystemStatus previous, SystemStatus current) {
     final stamp = (current.lastUpdated ?? _clock()).millisecondsSinceEpoch;
     if (current.hasError && current.errorMessage != previous.errorMessage) {
@@ -356,6 +381,7 @@ class MonitoringController extends ChangeNotifier {
   void _evaluateBinAlerts() {
     if (!_binsLoaded || !_settingsLoaded) return;
     for (final bin in _bins.values) {
+      if (!binFresh(bin.category)) continue;
       final level = _settings.levelFor(bin.capacityPercentage);
       final alerted = _alertedLevel[bin.category];
       if (!_baselineReady || alerted == null) {
@@ -438,18 +464,25 @@ class MonitoringController extends ChangeNotifier {
 
   WasteBin? binFor(WasteCategory category) => _bins[category];
 
+  /// Data kapasitas [category] masih baru (dikirim sensor volume dalam
+  /// [AppConfig.binStaleAfter]), terlepas dari status ESP32 pemilah.
+  bool binFresh(WasteCategory category) => _freshBins.contains(category);
+
+  /// Minimal satu sensor volume masih mengirim data.
+  bool get anyBinFresh => _freshBins.isNotEmpty;
+  bool get allBinsFresh => _freshBins.length == WasteCategory.values.length;
+
   BinLevel? levelFor(WasteCategory category) {
     final bin = _bins[category];
     return bin == null ? null : _settings.levelFor(bin.capacityPercentage);
   }
 
   List<WasteCategory> binCategoriesAt(BinLevel level) => [
-        for (final b in _bins.values)
-          if (_settings.levelFor(b.capacityPercentage) == level) b.category,
+        for (final category in _freshBins)
+          if (levelFor(category) == level) category,
       ];
 
-  int countBinsAt(BinLevel level) =>
-      _bins.values.where((b) => _settings.levelFor(b.capacityPercentage) == level).length;
+  int countBinsAt(BinLevel level) => binCategoriesAt(level).length;
 
   OfflineReason? get offlineReason {
     if (_deviceOnline) return null;

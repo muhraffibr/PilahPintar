@@ -9,7 +9,7 @@ abstract final class AppConfig {
   static const appName = 'PilahPintar';
   static const appTagline = 'Monitoring Pemilah Sampah Otomatis';
   static const appVersion = '1.0.0';
-  static const buildNumber = '1';
+  static const buildNumber = '4';
   static const schoolName = 'SMA Negeri 1 Bandung';
   static const projectDescription =
       'Prototype akademik proyek Teknik Komputer: sistem pemilah sampah '
@@ -28,6 +28,12 @@ abstract final class AppConfig {
   /// ESP32 mengirim heartbeat tiap ±5 detik. Bila tidak ada data baru selama
   /// durasi ini (3 heartbeat terlewat), perangkat dianggap offline.
   static const deviceStaleAfter = Duration(seconds: 15);
+
+  /// Data tiap tempat sampah dinilai dari `bins/<kategori>/last_updated`-nya
+  /// sendiri, terpisah dari heartbeat ESP32 pemilah, karena sensor volume bisa
+  /// berada di ESP32 lain. Sensor mengirim tiap ±10 detik; batas ini memberi
+  /// ruang satu-dua kiriman gagal sebelum nilainya dianggap lama.
+  static const binStaleAfter = Duration(seconds: 30);
 
   /// Batas waktu menunggu perangkat menjalankan perintah START/STOP.
   static const commandAckTimeout = Duration(seconds: 15);

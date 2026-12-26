@@ -11,19 +11,16 @@ struct Bin {
   uint8_t echo;
   float percent;
   float lastCm;
-  uint8_t failures;
-  bool valid;
 };
 
 Bin bins[kCount] = {
-    {"organik", BIN_ORGANIK_TRIG, BIN_ORGANIK_ECHO, 0, -1, 0, false},
-    {"recyclable", BIN_RECYCLABLE_TRIG, BIN_RECYCLABLE_ECHO, 0, -1, 0, false},
-    {"logam", BIN_LOGAM_TRIG, BIN_LOGAM_ECHO, 0, -1, 0, false},
-    {"anorganik", BIN_ANORGANIK_TRIG, BIN_ANORGANIK_ECHO, 0, -1, 0, false},
+    {"organik", BIN_ORGANIK_TRIG, BIN_ORGANIK_ECHO, NAN, -1},
+    {"recyclable", BIN_RECYCLABLE_TRIG, BIN_RECYCLABLE_ECHO, NAN, -1},
+    {"logam", BIN_LOGAM_TRIG, BIN_LOGAM_ECHO, NAN, -1},
+    {"anorganik", BIN_ANORGANIK_TRIG, BIN_ANORGANIK_ECHO, NAN, -1},
 };
 
-uint8_t nextIndex = 0;
-uint32_t lastMeasureMs = 0;
+portMUX_TYPE binMux = portMUX_INITIALIZER_UNLOCKED;
 
 // Satu pengukuran (cm), -1 jika tidak ada pantulan.
 float pingCm(uint8_t trig, uint8_t echo) {
@@ -37,53 +34,29 @@ float pingCm(uint8_t trig, uint8_t echo) {
   return us * 0.0343f / 2.0f;
 }
 
-float median3(float a, float b, float c) {
+float filteredDistance(const float *samples, uint8_t count) {
+  if (count < 2) return -1;
+  float a = samples[0], b = samples[1];
+  if (count == 2) {
+    if (fabsf(a - b) > BIN_PAIR_TOLERANCE_CM) return -1;
+    return (a + b) / 2.0f;
+  }
+  float c = samples[2];
   if (a > b) { float t = a; a = b; b = t; }
   if (b > c) { float t = b; b = c; c = t; }
   if (a > b) { float t = a; a = b; b = t; }
+  // Buang tiga pantulan yang semuanya saling berjauhan.
+  if (b - a > BIN_PAIR_TOLERANCE_CM && c - b > BIN_PAIR_TOLERANCE_CM) return -1;
   return b;
 }
 
-void measure(Bin &bin) {
-#if NETWORK_TEST_MODE
-  // Tanpa sensor: isi naik pelan (-0,1 s.d. +0,2% per ukur, rata-rata ±2% per
-  // 25 dtk per tempat sampah), dikosongkan saat penuh.
-  float pct = bin.percent + random(-1, 3) / 10.0f;
-  pct = pct >= 100.0f ? 0.0f : constrain(pct, 0.0f, 100.0f);
-  bin.percent = pct;
-  bin.lastCm = BIN_EMPTY_DISTANCE_CM - pct / 100.0f * (BIN_EMPTY_DISTANCE_CM - BIN_FULL_DISTANCE_CM);
-  bin.failures = 0;
-  bin.valid = true;
-#else
-  float s[3];
-  uint8_t ok = 0;
-  for (uint8_t i = 0; i < 3; i++) {
-    const float cm = pingCm(bin.trig, bin.echo);
-    if (cm > 0) s[ok++] = cm;
-    delay(15);  // hindari gema dari pengukuran sebelumnya
-  }
-  if (ok == 0) {
-    bin.lastCm = -1;
-    if (++bin.failures >= 3) bin.valid = false;
-    return;
-  }
-  const float cm = ok == 3 ? median3(s[0], s[1], s[2]) : s[0];
-  bin.lastCm = cm;
-  bin.failures = 0;
-
-  float pct = (BIN_EMPTY_DISTANCE_CM - cm) /
-              (BIN_EMPTY_DISTANCE_CM - BIN_FULL_DISTANCE_CM) * 100.0f;
-  pct = constrain(pct, 0.0f, 100.0f);
-
-  // Perubahan besar (sampah dibuang/dikosongkan) langsung dipakai; perubahan
-  // kecil diratakan agar angka tidak "loncat" karena noise.
-  if (!bin.valid || fabsf(pct - bin.percent) >= BIN_JUMP_PCT) {
-    bin.percent = pct;
-  } else {
-    bin.percent = bin.percent * 0.6f + pct * 0.4f;
-  }
-  bin.valid = true;
-#endif
+float capacity(float cm, float previous) {
+  if (cm < BIN_MIN_VALID_CM) return NAN;
+  const float pct = (BIN_EMPTY_DISTANCE_CM - cm) /
+                    (BIN_EMPTY_DISTANCE_CM - BIN_FULL_DISTANCE_CM) * 100.0f;
+  const float measured = constrain(pct, 0.0f, 100.0f);
+  if (isnan(previous) || fabsf(measured - previous) >= BIN_JUMP_PCT) return measured;
+  return previous * 0.6f + measured * 0.4f;
 }
 
 }  // namespace
@@ -97,15 +70,44 @@ void begin() {
 }
 
 void update() {
-  if (millis() - lastMeasureMs < BIN_MEASURE_INTERVAL_MS) return;
-  lastMeasureMs = millis();
-  measure(bins[nextIndex]);
-  nextIndex = (nextIndex + 1) % kCount;
+  static uint8_t index = 0, attempts = 0, valid = 0;
+  static float samples[3];
+  static uint32_t startedMs = 0, lastPingMs = 0;
+
+  // Beri waktu gema mereda tanpa menahan UART dan STOP di loop().
+  const uint32_t now = millis();
+  if (now - lastPingMs < BIN_PING_INTERVAL_MS) return;
+  if (attempts == 0) {
+    if (now - startedMs < BIN_MEASURE_INTERVAL_MS) return;
+    startedMs = now;
+  }
+  Bin &bin = bins[index];
+  const float cm = pingCm(bin.trig, bin.echo);
+  lastPingMs = millis();
+  if (cm >= BIN_MIN_VALID_CM && cm <= BIN_EMPTY_DISTANCE_CM + BIN_PAIR_TOLERANCE_CM) {
+    samples[valid++] = cm;
+  }
+  if (++attempts < 3) return;
+
+  bin.lastCm = filteredDistance(samples, valid);
+  const float pct = capacity(bin.lastCm, bin.percent);
+  portENTER_CRITICAL(&binMux);
+  bin.percent = pct;
+  portEXIT_CRITICAL(&binMux);
+  attempts = 0;
+  valid = 0;
+  index = (index + 1) % kCount;
 }
 
 const char *key(uint8_t i) { return bins[i].key; }
-bool valid(uint8_t i) { return bins[i].valid; }
-float percent(uint8_t i) { return bins[i].percent; }
+
+float percent(uint8_t i) {
+  portENTER_CRITICAL(&binMux);
+  const float value = bins[i].percent;
+  portEXIT_CRITICAL(&binMux);
+  return value;
+}
+
 float lastDistanceCm(uint8_t i) { return bins[i].lastCm; }
 
 }  // namespace BinSensors

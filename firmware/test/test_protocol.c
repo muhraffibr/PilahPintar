@@ -143,6 +143,11 @@ static void test_overflow(void) {
 
 static void test_format_errors(void) {
   pp_msg_t m;
+  CHECK(pp_parse_body_ex("CMD,START\0x", 11, &m, true) == PP_ERR_FORMAT);
+  pp_reader_t reader;
+  pp_reader_init(&reader);
+  CHECK(feed_all(&reader, "$CMD,ST\rART*26\n", &m) != PP_MSG);
+  CHECK(feed_all(&reader, "$CMD,STOP*7E\r\n", &m) == PP_MSG);
   CHECK(pp_parse_body_ex("", 0, &m, true) == PP_ERR_FORMAT);                 /* tipe kosong */
   CHECK(pp_parse_body_ex("A,1,2,3,4,5,6,7", 15, &m, true) == PP_ERR_FORMAT); /* > 6 field */
   CHECK(pp_parse_body("CMD*1", 5, &m) == PP_ERR_FORMAT);             /* checksum 1 digit */

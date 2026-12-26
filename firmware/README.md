@@ -12,94 +12,25 @@ serta cara data di-*parsing* di setiap tahap.
 
 | Perangkat | Tugas | Firmware |
 |---|---|---|
-| **ESP32-DevKitC V4 (WROOM-32U)** | Pemilah: Sharp IR, LDR + laser, sensor induktif, kapasitif, soil moisture, 3 servo pendorong (bergiliran). Gateway IoT: ultrasonik 4 tempat sampah, laporan pemilahan, heartbeat, meneruskan START/STOP dari aplikasi | [`esp32/PilahPintar_ESP32`](esp32/PilahPintar_ESP32) |
+| **ESP32-DevKitC V4 (WROOM-32U)** | Pemilah: Sharp IR, LDR + laser, satu induktif LJ12A3-4-Z/BY, soil moisture, 3 servo pendorong (bergiliran). Gateway IoT: ultrasonik 4 tempat sampah, laporan pemilahan, heartbeat, meneruskan START/STOP dari aplikasi | [`esp32/PilahPintar_ESP32`](esp32/PilahPintar_ESP32) |
 | **STM32F411CEU6** | 2 motor konveyor (soft start), perlindungan (tombol darurat, arus berlebih, link putus) | [`stm32/PilahPintar_STM32`](stm32/PilahPintar_STM32) |
 
-Aplikasi **tidak** berbicara langsung dengan ESP32. Keduanya hanya membaca
-dan menulis Firebase. Jadi ESP32 dan HP tidak perlu berada di Wi-Fi yang sama.
+Kendali dan telemetri lewat Firebase. HP dan ESP32 boleh memakai jaringan
+berbeda. Bluetooth hanya digunakan untuk pengaturan Wi-Fi dari dekat.
 
 ---
 
 ## 1. Siapkan Firebase (sekali saja)
 
-1. Buka [Firebase Console](https://console.firebase.google.com/) → **Add project**.
-2. **Build → Realtime Database → Create database**. Pilih lokasi
-   *Singapore (asia-southeast1)* dan *Start in locked mode*.
-3. Tab **Rules**: tempel isi [`../firebase/database.rules.json`](../firebase/database.rules.json),
-   lalu **Publish**.
-4. **Build → Authentication → Get started → Email/Password → Enable**.
-   Lalu di tab **Users → Add user**, buat akun khusus perangkat, misalnya
-   `esp32@pilahpintar.id`. Akun ini hanya dipakai ESP32; aplikasi tidak
-   memakai login.
-5. **Daftarkan UID akun ESP32.** Salin kolom **User UID** akun tadi di
-   **Authentication → Users**, lalu di **Realtime Database → Data** tambahkan:
-
-   ```
-   devices/<UID akun ESP32>: true
-   ```
-
-   (klik **+** di root, isi *Key* `devices`, lalu tambahkan anak dengan *Key*
-   = UID dan *Value* `true`.) Hanya akun yang terdaftar di sini yang boleh
-   menulis data alat. Jika memakai `firebase/seed_data.json`, ganti
-   `GANTI_DENGAN_UID_ESP32` sebelum impor.
-6. **Project settings (⚙) → General**:
-   - Catat **Web API Key**.
-   - Di *Your apps*, klik ikon **Android**, isi package name
-     `id.sch.sman1bandung.trash_monitor`, lalu **Register app**. Catat
-     **App ID** dan **Project number** (= *messaging sender ID*). File
-     `google-services.json` tidak perlu diunduh.
-7. Catat **URL database** di halaman Realtime Database, misalnya
-   `https://nama-proyek-default-rtdb.asia-southeast1.firebasedatabase.app`.
-
-### Aplikasi ke mode Firebase
-
-1. Salin `firebase_config.example.json` (di root proyek) menjadi
-   `firebase_config.json`, lalu isi nilai dari langkah di atas.
-2. Build APK mode Firebase:
-
-   ```powershell
-   .\tools\build_apk.ps1 -Firebase
-   ```
-
-3. Pasang `PilahPintar-1.0.0-firebase-arm64.apk` di HP. Aplikasi langsung
-   membuka Dashboard tanpa login. Sebelum ESP32 menyala, Dashboard akan
-   menampilkan **"Menunggu koneksi ke perangkat."**.
-
-### Siapa boleh apa (database.rules.json)
-
-| Node | Aplikasi / siapa pun (tanpa login) | ESP32 (`/devices/<uid>`) |
-|---|---|---|
-| Semua data (baca) | baca | baca |
-| `system_status`, `bins`, `sortings` | ditolak | tulis |
-| `commands/latest` | tulis (format divalidasi) | tulis (format divalidasi) |
-| `settings`, `notifications` | tulis (format divalidasi) | tulis (format divalidasi) |
-| `devices` | baca | baca |
-
-Semua aturan `.validate` (format, rentang threshold, kategori) berlaku. Karena
-aplikasi tidak memakai login, siapa pun yang mengetahui URL database dapat
-membaca data dan mengirim perintah START/STOP dengan format yang benar. Risiko
-ini dikurangi oleh validasi rules, dialog konfirmasi di aplikasi, dan
-keselamatan di STM32 (tombol darurat dengan reset lokal). Untuk penggunaan di
-luar prototype, tambahkan Firebase App Check atau login.
-
-**Uji di Rules Playground** (Realtime Database → Rules → *Rules Playground*).
-Untuk "ESP32", centang *Authenticated*, pilih provider *password*, dan isi UID
-yang sudah didaftarkan di `/devices`. Untuk "akun lain", pakai UID acak.
-
-| # | Tipe | Lokasi | Data | Auth | Harus |
-|---|---|---|---|---|---|
-| 1 | read | `/system_status` | – | tidak login | diizinkan |
-| 2 | set | `/commands/latest` | `{"command":"START","issued_at":1759556601000,"status":"PENDING","source":"x"}` | tidak login | diizinkan |
-| 3 | set | `/commands/latest` | `{"command":"JALAN","issued_at":1759556601000,"status":"PENDING"}` | tidak login | ditolak (validasi) |
-| 4 | set | `/settings` | `{"notification_enabled":true,"almost_full_threshold":70,"full_threshold":90}` | tidak login | diizinkan |
-| 5 | set | `/settings` | `{"notification_enabled":true,"almost_full_threshold":90,"full_threshold":80}` | tidak login | ditolak (validasi) |
-| 6 | update | `/system_status` | `{"system_status":"ON"}` | tidak login | ditolak |
-| 7 | update | `/system_status` | `{"system_status":"ON"}` | akun lain | ditolak |
-| 8 | update | `/system_status` | `{"system_status":"ON"}` | ESP32 | diizinkan |
-| 9 | update | `/commands/latest` | `{"status":"FAILED","reason":"LOCAL_RESET"}` | ESP32 | diizinkan |
-| 10 | set | `/devices/<uid>` | `true` | ESP32 | ditolak |
-
-Untuk #6–#9, node tujuan harus sudah berisi data (impor seed data dulu).
+1. Buat Realtime Database dalam mode terkunci. Daftarkan aplikasi Android
+   `id.sch.sman1bandung.trash_monitor` di **Project settings → General**.
+2. Ikuti [panduan akses dan migrasi](../firebase/SECURITY.md) untuk aturan,
+   akun operator, serta akun ESP32. Jangan memakai akun yang sama.
+3. Salin `firebase_config.example.json` menjadi `firebase_config.json`.
+   Isi Web API Key, App ID, Project ID, Project number (sender ID), dan URL
+   database HTTPS sesuai proyek. Jangan masukkan sandi ke aplikasi.
+4. Jalankan `.\tools\build_apk.ps1 -Firebase` dari direktori utama.
+   Pasang APK dari `output/` lalu masuk memakai akun operator.
 
 ---
 
@@ -107,25 +38,30 @@ Untuk #6–#9, node tujuan harus sudah berisi data (impor seed data dulu).
 
 Semua pin bisa diubah di `config.h` masing-masing board. Batasan ESP32 klasik:
 GPIO 6–11 dipakai flash, GPIO 34/35/36/39 hanya input tanpa pull-up internal,
-GPIO 0/2/5/12/15 pin strapping (dibiarkan kosong), dan sensor analog harus di
+GPIO 0/2/5/12/15 dibiarkan kosong. Sensor analog harus di
 ADC1 (GPIO 32–39) karena ADC2 tidak bisa dibaca saat Wi-Fi aktif.
 
 ### Daya dan tombol darurat
 
 ```
-PSU 12 V 5 A ─ sekring 5 A ─┬─ LM2596 #1 → 5 V ─┬─ ESP32 (pin 5V), STM32 (pin 5V), 4 ultrasonik, Sharp IR, laser
-                            │                    └─ (pin 3V3 ESP32 → soil moisture, modul LDR)
-                            ├─ sensor induktif & kapasitif (12 V langsung)
-                            └─ E-stop kontak NC1 ─┬─ L298N (+12 V motor)
-                                                  └─ LM2596 #2 → 6 V → 3 servo (+ kapasitor 1000 µF)
-E-stop kontak NC2: PB12 STM32 ↔ GND
+Adaptor 24 V 6 A → sekering ┬─ NC1 / kontaktor DC → VS L298N → motor M1 dan M2
+                            ├─ induktif LJ12A3-4-Z/BY sesuai label
+                            └─ LM2596 → 5 V ┬─ tiga servo (tetap berdaya)
+                                            ├─ ESP32, STM32, logika L298N
+                                            └─ Sharp IR dan empat HC-SR04
+3V3 ESP32 → soil moisture dan LDR
+E-stop kontak NC2: PB8 STM32 ↔ GND
 Tombol RESET (push button NO): PA0 STM32 ↔ GND (paralel dengan tombol KEY Black Pill)
 Semua GND disatukan.
 ```
 
 - Tombol E-stop jenis jamur **latching** (putar untuk melepas) dengan **dua
-  kontak NC**. NC1 memutus kabel **+12 V** aktuator, bukan GND. NC2
-  memberi tahu STM32.
+  kontak NC**. NC1 hanya memutus +24 V ke VS motor konveyor. Gunakan kontak
+  atau kontaktor DC sesuai beban. NC2 terpisah memberi tahu STM32 lewat PB8.
+  Uji tanpa motor dan servo. Saat E-stop ditekan, VS harus turun ke 0 V setelah
+  kapasitor kosong. Rel 5 V harus tetap aktif. VS kembali saat tombol dilepas.
+- Pastikan modul L298N mendukung 24 V dan arus motor. Lepas jumper 5V-EN
+  sebelum memberi 5 V eksternal ke logika. Lepas jumper ENA dan ENB untuk PWM.
 - **Reset lokal** (`REQUIRE_LOCAL_RESET 1`, bawaan): setelah tombol darurat
   dilepas atau arus berlebih, START dari aplikasi ditolak
   (`$NAK,START,LOCAL_RESET`, aplikasi menampilkan "Reset tombol di mesin
@@ -133,18 +69,34 @@ Semua GND disatukan.
   gangguan; konveyor tetap diam sampai START dari aplikasi. Pasang push button
   NO (warna biru/hitam, bukan merah) di panel mesin antara **PA0** dan **GND**.
   Untuk uji di meja cukup tekan tombol **KEY** bawaan Black Pill (juga PA0).
-- **Setel tegangan buck dengan multimeter sebelum memasang beban**: LM2596 #1 ke
-  5,0 V, LM2596 #2 ke 6,0 V. Modul baru bisa saja keluar 12 V dan merusak servo.
-- LM2596 servo praktisnya kuat ±2 A. Firmware menyalakan servo bergiliran
-  (`SERVO_DETACH_WHEN_IDLE`, `SERVO_START_GAP_MS`) agar arus puncaknya tidak
-  melebihi itu. Jika modul panas, tambahkan heatsink pada IC LM2596.
+- **Pendorong setelah E-stop** tetap mendapat 5 V. Saat kabar diterima dari STM32,
+  ESP32 melepas PWM, membatalkan antrean dan menolak `$TES` serta `$GES` sampai
+  RESET. Jika pendorong belum kembali, tes tetap ditolak hingga pemulihan.
+  START berikutnya menarik pendorong mundur sebelum sabuk jalan.
+  Firmware menghitung waktu hingga PWM dilepas tanpa umpan balik posisi.
+  Gangguan komunikasi dapat menunda atau mencegah pelepasan PWM.
+  **Isolasi semua sumber daya dan pastikan mekanisme aman sebelum disentuh.**
+  E-stop ini tidak menjamin servo berhenti. Periksa posisi sebelum START,
+  terutama setelah ESP32 mati karena catatan sisa gerakan hilang.
+- Setel LM2596 ke 5,0 V dengan multimeter sebelum memasang beban.
+- Ukur arus puncak pada jalur 5 V saat satu servo bekerja dengan beban.
+  Dua servo lain tetap mendapat daya walau PWM dilepas. Pastikan tegangan
+  stabil bersama beban elektronik lainnya.
+- Skema motor hanya menggambarkan jalur sinyal. Pastikan catu VS, VSS,
+  GND bersama dan jalur SENSE L298N terpasang sesuai modul.
+  **Lepas kabel E-stop lama dari PB12 sebelum menyalakan alat.** PB12 kini
+  keluaran IN1. Kontak NC2 ke PB8 adalah tambahan di luar gambar.
 
 ### ESP32 ↔ STM32 (UART)
+
+ESP32 bertindak sebagai **master**, STM32 sebagai **slave**. ESP32 menerima
+perintah dari aplikasi atau USB, membaca sensor, dan mengatur pendorong.
+STM32 menjalankan kedua motor dan memeriksa kondisi lokal sebelum START.
 
 | ESP32 | STM32 Black Pill | Keterangan |
 |---|---|---|
 | GPIO **17** (TX2) | **PA3** (RX USART2) | data ESP32 → STM32 |
-| GPIO **16** (RX2) | **PA2** (TX USART2) | data STM32 → ESP32 |
+| GPIO **25** (RX2) | **PA2** (TX USART2) | data STM32 → ESP32 |
 | **GND** | **GND** | wajib, tanpa ini data rusak |
 
 Kedua board memakai logika 3,3 V, jadi bisa disambung langsung tanpa
@@ -154,59 +106,71 @@ level shifter. Kabel TX selalu disilang ke RX.
 
 | Komponen | Pin ESP32 | Catatan |
 |---|---|---|
-| Sharp IR GP2Y0A21YK0F | **39** (VN), VCC **5V** | `SHARP_SIDE_MOUNT 1`: di dinding sisi sensor, setinggi ±45 mm di atas sabuk, **mundur ±10 cm** dari permukaan dalam dinding (dalam kotak berlubang), menghadap menyeberangi sabuk. Kapasitor 10 µF di VCC–GND sensor |
-| Modul LDR (DO) + laser pointer | **21**, VCC **3V3** | Stasiun recyclable, dinding sisi sensor, setinggi ±15 mm. Laser dan LDR berdampingan, LDR menangkap pantulan dari kertas. Beri tudung agar cahaya ruangan tidak masuk. Setel potensiometer saat `$CAL,ON` |
-| (Raindrop sensor) | 22 | Tidak dipasang (`USE_RAINDROP 0`) |
-| Induktif LJ12A3-4-Z/BX (NPN) | **34** lewat PC817 | Jarak deteksi hanya 4 mm: pasang di dinding penyempit, rata dengan permukaan dinding, tepat di lintasan sampah. Jangan di bawah sabuk |
-| Kapasitif LJC18A3-H-Z/BY (PNP) | **35** lewat PC817 | Di dinding penyempit, stasiun organik. Setel potensiometer agar botol plastik kosong tidak terdeteksi |
-| Capacitive soil moisture | **36** (VP), VCC **3V3** | Di bagian yang pasti disentuh sampah |
-| Servo pendorong organik | **25** | Daya dari LM2596 #2 (6 V) |
-| Servo pendorong logam | **26** | Daya dari LM2596 #2 (6 V) |
-| Servo pendorong recyclable | **27** | Daya dari LM2596 #2 (6 V) |
+| Sharp IR GP2Y0A21YK0F | **32**, VCC **5V** | `SHARP_SIDE_MOUNT 1`: di dinding sisi sensor, setinggi ±45 mm di atas sabuk, **mundur ±10 cm** dari permukaan dalam dinding (dalam kotak berlubang), menghadap menyeberangi sabuk. Kapasitor 10 µF di VCC–GND sensor |
+| LDR AO | **35**, VCC **3V3** | Pantulan kertas, ADC1 |
+| Soil moisture kapasitif AO | **34**, VCC **3V3** | Kelembapan, ADC1 |
+| Induktif PNP NO | **21** | Keluaran konverter level 3,3 V aktif HIGH |
+| Driver laser EN | **16** | Aktif HIGH, bawaan mati (`USE_LASER 0`) |
+| Servo 1 logam | **26** | 5 V dari buck, `$TES,1` |
+| Servo 2 organik | **27** | 5 V dari buck, `$TES,0` |
+| Servo 3 recyclable | **23** | 5 V dari buck, `$TES,2` |
 
-Sensor proximity 12 V **tidak boleh** disambung langsung ke ESP32. Pakai
-optocoupler PC817 (pin 1 anoda, 2 katoda, 3 emitor, 4 kolektor):
+**Jangan pasang keluaran PNP 24 V atau ECHO 5 V langsung ke GPIO.**
+Satu resistor seri pada gambar tidak cukup. Gunakan antarmuka PNP 24 V ke
+3,3 V yang menghasilkan LOW saat kosong dan HIGH saat mendeteksi logam.
+Periksa tegangannya sebelum menghubungkan GPIO21. Jangan mencatu laser dari
+GPIO16. Hanya gunakan input EN driver 3,3 V dengan pulldown eksternal.
+Setelah pengaman berkas dan driver terverifikasi, `USE_LASER 1` mengaktifkan
+EN saat sabuk berjalan atau kalibrasi, kecuali saat E-stop.
 
-```
-Induktif (NPN):  12V ─[1 kΩ]─ PC817 pin1;  PC817 pin2 ─ kabel HITAM induktif
-Kapasitif (PNP): kabel HITAM kapasitif ─[1 kΩ]─ PC817 pin1;  PC817 pin2 ─ GND
-Sisi ESP32 (keduanya): 3V3 ─[10 kΩ]─┬─ GPIO 34 / 35
-                                    PC817 pin4;  PC817 pin3 ─ GND
-Kabel sensor: COKELAT → 12 V, BIRU → GND
-```
+Urutan fisik mengikuti nomor pada gambar. Indeks perintah `$TES` dan `$GES`
+tetap mengikuti kategori lama. Gunakan satu LJ12A3-4-Z/BY pada GPIO21.
+GPIO5 dan GPIO33 dibiarkan kosong. Hanya soil moisture pada GPIO34
+yang memicu pendorong organik.
 
-Saat sensor mendeteksi benda, GPIO bernilai **LOW**. Resistor 10 kΩ wajib,
-karena GPIO 34/35 tidak punya pull-up internal; tanpa resistor, pin
-mengambang dan pemilah membaca benda palsu.
-
-Pasang **semua sensor berdekatan dalam satu zona deteksi** (sebaiknya ≤ 6 cm)
-sebelum pendorong pertama. Urutan tempat sampah sepanjang sabuk: organik,
-logam, recyclable, lalu ujung sabuk untuk anorganik (tanpa pendorong).
+Dengan daya aktuator dilepas, kirim `$CAL,ON`. Periksa `induktif=0` saat kosong
+dan 1 saat ada logam. Catat `ldr_raw` untuk sabuk kosong dan kertas putih.
+Atur `LDR_BRIGHT_RAW` di tengah dua pembacaan. Bawaan 2000 dari 4095
+hanya titik awal. Jika nilai naik saat terang, ubah `LDR_BRIGHT_BELOW`
+menjadi 0. Kompilasi ulang. LDR memakai median 5 sampel, histeresis
+80 hitungan dan filter waktu.
 
 ### Sensor ultrasonik (di ESP32)
 
+Sketch `PilahPintar_ESP32` membaca keempat HC-SR04 dan mengirim kapasitas
+melalui koneksi Firebase yang sama dengan pemilah. Sensor tetap dibaca saat
+konveyor berhenti. Gunakan satu ESP32 ini sebagai penulis data `bins`.
+
 | Tempat sampah | TRIG | ECHO |
 |---|---|---|
-| Organik | GPIO 4 | GPIO 18 |
-| Recyclable | GPIO 13 | GPIO 19 |
-| Logam | GPIO 14 | GPIO 32 |
-| Anorganik | GPIO 23 | GPIO 33 |
+| 1 Logam | GPIO 18 | GPIO 19 |
+| 2 Organik | GPIO 14 | GPIO 36 (VP) |
+| 3 Recyclable | GPIO 13 | GPIO 39 (VN) |
+| 4 Anorganik / sisa | GPIO 4 | GPIO 22 |
 
 - **ECHO HY-SRF05/HC-SR04 bertegangan 5 V**, sedangkan pin ESP32 hanya tahan
   3,3 V. Pasang pembagi tegangan (ECHO → 1 kΩ → pin ESP32 → 2 kΩ → GND).
 - Pasang sensor di tutup tempat sampah, menghadap ke bawah. Ukur jarak sensor
   ke dasar (kosong) dan ke garis "penuh", lalu isi `BIN_EMPTY_DISTANCE_CM` dan
-  `BIN_FULL_DISTANCE_CM` di `config.h`.
+  `BIN_FULL_DISTANCE_CM` di `config.h`. Nilai bawaan 46 cm untuk kosong dan
+  13 cm untuk penuh.
+- Setiap sensor diukur sekitar sekali per detik, tiga pulsa bergantian dengan
+  jeda minimal 60 ms. Rentang bawaan 2–49 cm (jarak kosong + toleransi).
+  Minimal dua pantulan harus cocok dalam 3 cm. Tiga sampel sah memakai
+  median dan dua sampel sah memakai rata-rata.
+- Jika pengukuran gagal, ESP32 melewati tong itu saat mengirim ke Firebase.
+  Setelah lebih dari 30 detik tanpa data baru, aplikasi menandai nilai terakhir
+  sebagai data lama dan mengeluarkannya dari ringkasan dan peringatan aktif.
 
 ### Motor konveyor dan tombol darurat (di STM32)
 
 | STM32 | L298N | Fungsi |
 |---|---|---|
 | PB6 (PWM 20 kHz) | ENA | Kecepatan motor A, konveyor atas |
-| PB7 / PB8 | IN1 / IN2 | Arah motor A |
-| PB9 (PWM 20 kHz) | ENB | Kecepatan motor B, konveyor bawah |
-| PB13 / PB14 | IN3 / IN4 | Arah motor B |
-| PB12 | — | Kontak NC2 E-stop ke GND |
+| PB12 / PB13 | IN1 / IN2 | Arah motor A |
+| PB7 (PWM 20 kHz) | ENB | Kecepatan motor B, konveyor bawah |
+| PB14 / PB15 | IN3 / IN4 | Arah motor B |
+| PB8 | — | Kontak NC2 E-stop ke GND |
 | PA0 | — | Tombol RESET (NO) ke GND; INPUT_PULLUP, debounce 50 ms (`PIN_LOCAL_RESET`) |
 | GND | GND | Satukan dengan GND catu motor |
 
@@ -227,11 +191,18 @@ bertambah saat pindah sabuk. Opsional: sensor arus ACS712 di PA1
 2. Buka `esp32/PilahPintar_ESP32/PilahPintar_ESP32.ino`.
 3. Salin `secrets.example.h` menjadi `secrets.h` di folder yang sama, lalu isi
    Wi-Fi (2,4 GHz) dan data Firebase. `secrets.h` tidak ikut ter-commit.
+   Untuk TelU-Connect, isi `WIFI_EAP_USERNAME` dan `WIFI_EAP_PASSWORD` dengan
+   akun SSO di `secrets.h`. Nama pengguna kosong memilih hotspot pribadi.
+   Kedua sketch menggunakan PEAP dan memeriksa CA serta domain RADIUS
+   [IT Service Desk Telkom University](https://servicedesk.telkomuniversity.ac.id/faq/informasi-terkait-penggunaan-dan-panduan-kendala-tel-u-connect-tune/).
+   Jika CA kampus berganti, perbarui `campus_wifi.h` di kedua folder.
+   Jangan bagikan file hasil kompilasi karena berisi kredensial perangkat.
 4. **Tools**:
    - Board: **ESP32 Dev Module**
    - Flash Size: **4MB (32Mb)**
-   - Partition Scheme: **Default 4MB with spiffs**. Jika muncul "Sketch too
-     big", pilih **Huge APP (3MB No OTA/1MB SPIFFS)**.
+   - Partition Scheme untuk firmware Bluetooth: **Huge APP (3MB No OTA/1MB SPIFFS)**.
+     Gunakan core **esp32 by Espressif Systems 3.3.12** dengan pustaka BLE bawaan.
+     Pilih **Core Debug Level → None** supaya log debug BLE tidak merekam isi paket.
 5. Upload. Jika upload macet di "Connecting...", tahan tombol **BOOT** di board
    sampai upload mulai.
 6. Buka **Serial Monitor** pada **115200 baud**, line ending **Newline**.
@@ -239,10 +210,51 @@ bertambah saat pindah sabuk. Opsional: sensor arus ACS712 di PA1
 
    ```
    [INFO] wifi=ok fb=ok stm=ok sistem=ON konveyor=RUN antrean=0
+          memori     heap_min=...  stack_jaringan_min=... byte
           organik    jarak=26.4 cm  kapasitas=39.4%
           ...
           pemilah    sharp_ir=ok item_di_sabuk=1
    ```
+
+### Mengatur Wi-Fi ESP32 lewat Bluetooth di Android
+
+Fitur ini memerlukan aplikasi PilahPintar versi Firebase build 4 atau lebih baru dan
+firmware ESP32 yang memuat `wifi_setup.cpp`. STM32 tidak perlu diperbarui.
+Konfigurasi di `secrets.h` tetap menjadi pilihan awal dan dapat dipulihkan.
+
+1. Hentikan alat dan tunggu `antrean=0` di Serial Monitor. Lepas daya motor dan
+   servo sesuai prosedur tim. Mode pengaturan memulai ulang ESP32 sehingga
+   kejadian yang masih dalam antrean RAM akan hilang.
+2. Aktifkan Bluetooth HP. Buka **PilahPintar → Pengaturan → Wi-Fi ESP32**.
+3. Buka Serial Monitor 115200 untuk pemasangan pertama. Tekan dan lepas **EN**.
+   Dalam tiga detik setelah mulai, tahan **BOOT** sekitar satu detik dan lepas.
+   Jangan tahan BOOT saat menekan EN karena papan akan masuk mode unggah.
+4. Tunggu pemindaian Wi-Fi selesai. Baris `[SETUP]` menampilkan nama
+   `PilahPintar-XXXX` dan PIN enam digit baru untuk sesi ini. Rahasiakan PIN.
+   Jangan masukkan PIN atau sandi dalam bukti pengujian. Bluetooth aktif selama
+   tiga menit. Pengukuran, kendali, dan koneksi Firebase berhenti selama mode ini.
+5. Ketuk **Cari ESP32**, izinkan akses perangkat sekitar, pilih nama yang sama,
+   dan masukkan PIN dari papan di dialog pemasangan Android jika diminta.
+   Pada Android 11 atau lebih lama, izinkan dan aktifkan lokasi saat mencari.
+6. Pilih Wi-Fi pribadi 2,4 GHz dengan WPA2 atau masukkan SSID secara manual.
+   Masukkan sandi dan ketuk **Hubungkan Wi-Fi**. SSID maksimal 32 byte dan
+   sandi 8–63 byte. Jika salah, coba lagi selama jendela pengaturan masih aktif.
+   Daftar jaringan diambil sekali saat memasuki mode ini.
+7. ESP32 menyimpan satu profil di NVS setelah berhasil terhubung ke Wi-Fi.
+   Profil sebelumnya tetap berlaku bila percobaan gagal. Setelah berhasil atau
+   jika waktu habis, papan mulai ulang dan Bluetooth mati. Periksa
+   `wifi=ok fb=ok` dan waktu data terbaru di aplikasi. Ubah posisi papan di
+   bawah sensor untuk mengecek Dashboard. Koneksi Wi-Fi saja belum membuktikan
+   Firebase dapat diakses.
+
+**Pemulihan.** Ulangi pemasangan lalu pilih **Pulihkan Wi-Fi bawaan** untuk
+menghapus profil aplikasi dan kembali ke pengaturan firmware, termasuk PEAP
+kampus jika telah dikonfigurasi. Login portal dan akun SSO tidak didukung
+dari formulir HP. Jika pemasangan Android gagal setelah NVS dihapus, lupakan
+pasangan lama di HP, buka mode pengaturan lagi, lalu gunakan PIN baru.
+Jangan hapus NVS hanya untuk mengganti jaringan. Pada konfigurasi standar,
+profil Wi-Fi di NVS tidak dilindungi enkripsi flash. Batasi akses fisik
+ke papan dan jangan bagikan berkas biner firmware.
 
 ### STM32 Black Pill (Arduino IDE + STM32duino)
 
@@ -255,8 +267,7 @@ bertambah saat pindah sabuk. Opsional: sensor arus ACS712 di PA1
 5. LED biru (PC13): kedip lambat = siaga, menyala = konveyor berjalan, kedip
    cepat = gangguan.
 6. `USE_ESTOP` sudah aktif. Selama tombol E-stop belum terpasang, START
-   ditolak dengan `$NAK,START,ESTOP`. Untuk uji di meja, sambungkan PB12 ke GND
-   dengan kabel jumper.
+   ditolak dengan `$NAK,START,ESTOP`. Pasang kontak NC2 antara PB8 dan GND.
 7. `REQUIRE_LOCAL_RESET` sudah aktif. Setelah E-stop dilepas, tekan tombol
    KEY/RESET (PA0) sebelum START. Isi 0 untuk kembali ke perilaku lama
    (START dari aplikasi sekaligus mereset gangguan).
@@ -264,6 +275,23 @@ bertambah saat pindah sabuk. Opsional: sensor arus ACS712 di PA1
 ---
 
 ## 4. Protokol UART ESP32 ↔ STM32 & cara parsing
+
+### Kendali dari ESP32 tanpa Wi-Fi
+
+Buka Serial Monitor **ESP32** pada 115200 baud dengan akhiran Newline.
+Simulasi STM32 dan laporan uji USB memerlukan `DEBUG_INJECT_FROM_USB 1`
+pada build uji terisolasi. Nilai bawaan 0.
+Ketik satu perintah per baris. ESP32 menambahkan checksum pada kabel UART.
+
+| Perintah USB | Hasil |
+|---|---|
+| `$PING` | Minta status terbaru. Contoh balasan di konsol `[STM] STOP gangguan=0`. |
+| `$CMD,START` | Tunggu pemulihan pendorong bila perlu, lalu minta STM32 menjalankan konveyor. |
+| `$CMD,STOP` | Batalkan START yang menunggu dan kirim STOP ke STM32. |
+
+Perintah USB memakai jalur kendali yang sama dengan aplikasi. Konsol mencetak
+`[USB]` diikuti perintah dan hasilnya. Hanya perintah aplikasi yang menulis
+hasil ke `commands/latest`. Status aktual berasal dari `$STS` STM32.
 
 ### Format frame
 
@@ -279,7 +307,8 @@ $TIPE,field1,field2*CS\n
   UART tidak bisa menjalankan perintah yang rusak. Semua pengirim memakai
   `pp_build()`, yang selalu menambahkan checksum.
 - Pengecualian hanya konsol USB ESP32 (Serial Monitor), supaya perintah
-  seperti `$CAL,ON` atau `$STS,RUN,0` bisa diketik manual. Terminal USB-TTL
+  seperti `$CAL,ON` atau `$CMD,START` bisa diketik manual. Simulasi balasan
+  STM32 melalui USB hanya aktif dalam mode `$SIM,ON`. Terminal USB-TTL
   yang tersambung ke UART STM32 harus mengetik checksum, misalnya
   `$CMD,START*26`, `$CMD,STOP*7E`, `$PING*10`.
 
@@ -289,7 +318,7 @@ $TIPE,field1,field2*CS\n
 |---|---|---|
 | ESP32 → STM32 | `$CMD,START` | Jalankan konveyor. Gangguan link putus ikut direset; tombol darurat dan arus berlebih hanya bisa direset dengan tombol RESET lokal |
 | ESP32 → STM32 | `$CMD,STOP` | Hentikan konveyor |
-| ESP32 → STM32 | `$PING` | Tanda ESP32 hidup, dikirim tiap 1 detik. Tanpa ini selama 5 detik, STM32 menghentikan konveyor |
+| ESP32 → STM32 | `$PING` | Poll tiap 1 detik saat tersambung. STM32 langsung mengirim `$STS`. |
 | STM32 → ESP32 | `$ACK,START` / `$ACK,STOP` | Perintah dijalankan |
 | STM32 → ESP32 | `$NAK,START,ESTOP` | Ditolak: tombol darurat masih ditekan |
 | STM32 → ESP32 | `$NAK,START,LOCAL_RESET` | Ditolak: gangguan terkunci, tekan tombol RESET di mesin |
@@ -301,9 +330,11 @@ Kode gangguan: `0` normal · `1` arus berlebih · `2` macet ·
 sudah dilepas, menunggu RESET lokal. ESP32 mengubah kode ini menjadi teks di
 `system_status.error`, misalnya "Tombol darurat ditekan". Alasan `$NAK`
 diteruskan ke `commands/latest/reason` (`ESTOP`, `LOCAL_RESET`), ditambah alasan
-dari ESP32 sendiri: `STM_OFFLINE`, `NO_REPLY`, `EXPIRED`, `UNKNOWN`.
-Jika STM32 tidak mengirim apa pun selama 3 detik, ESP32 melaporkan
-"STM32 tidak merespons".
+dari ESP32 sendiri: `STM_OFFLINE`, `NO_REPLY`, `EXPIRED`, `UNKNOWN`, `CANCELLED`.
+Setelah lebih dari 3 detik tanpa `$STS` sah, ESP32 membatalkan pemulihan,
+mengirim STOP, lalu menghentikan polling otomatis sampai status kembali.
+STM32 tetap mengirim status berkala dan menghentikan konveyor setelah
+lebih dari 5 detik tanpa PING atau perintah yang sah.
 
 ### Cara parsing (kode yang sama di kedua board)
 
@@ -367,15 +398,21 @@ otomatis setiap jam.
 | Node | Operasi ESP32 | Kapan | Contoh JSON |
 |---|---|---|---|
 | `system_status` | `PATCH` | tiap 5 dtk + saat status berubah | `{"system_status":"ON","conveyor_status":"RUNNING","connection_status":"CONNECTED","last_updated":{".sv":"timestamp"},"error":""}` |
-| `bins` | `PATCH` multi-path | tiap 10 dtk, atau segera jika berubah ≥ 2% | `{"organik/capacity_percentage":64.8,"organik/status":"NORMAL","organik/last_updated":{".sv":"timestamp"}, ...}` |
+| `bins` | `PATCH` multi-path | tiap 10 dtk, atau jika berubah ≥ 1 poin persentase | `{"organik/capacity_percentage":64.8,"organik/status":"NORMAL","organik/last_updated":{".sv":"timestamp"}, ...}` |
 | `sortings` | `POST` (push ID otomatis) | setiap item dipilah | `{"category":"logam","status":"SUCCESS","item":"Logam (induktif)","timestamp":1759556601000}` |
-| `commands/latest` | `GET` tiap 1 dtk, lalu `PATCH {"status":...}` | — | dibaca: `{"command":"START","issued_at":1759556600000,"status":"PENDING"}` |
+| `commands/latest` | `GET` dengan ETag, `PUT` dengan If-Match | polling tiap 1 dtk | `{"command":"START","issued_at":1759556600000,"status":"PENDING"}` |
 | `settings` | `GET` tiap 60 dtk | — | `{"almost_full_threshold":70,"full_threshold":90,...}` |
 
 `{".sv":"timestamp"}` diganti oleh server Firebase menjadi waktu server
 (epoch milidetik), sehingga jam ESP32 dan jam HP tidak perlu sama persis.
 Laporan pemilahan memakai waktu NTP saat kejadian. Jika Wi-Fi putus, laporan
-disimpan di antrean (16 item) dan dikirim setelah koneksi pulih.
+disimpan di antrean RAM (`SORT_QUEUE_SIZE`, 256 item) dan dikirim setelah
+koneksi pulih. Jika penuh, yang terlama dibuang. Antrean hilang jika ESP32
+restart.
+
+Semua request berjalan di task `network`, terpisah dari `loop()` yang mengurus
+UART dan `$PING`. Jaringan yang macet tidak lagi menghentikan konveyor. Batas
+waktunya di `config.h`: sambung 8 detik, handshake TLS 10 detik, respons 8 detik.
 
 ### Alur START / STOP
 
@@ -384,17 +421,32 @@ Aplikasi            Firebase                     ESP32                      STM3
    │ tekan START       │                            │                          │
    ├─ set ───────────► commands/latest {PENDING}    │                          │
    │                   │ ◄──── GET (tiap 1 dtk) ────┤                          │
-   │                   │ ◄──── PATCH status=ACK ────┤                          │
+   │                   │ ◄──── PUT status=ACK ──────┤ masuk antrean lokal      │
    │                   │                            ├──── $CMD,START ────────► │ motor soft start
    │                   │                            │ ◄─── $ACK,START ─────────┤
-   │                   │ ◄──── PATCH status=DONE ───┤                          │
+   │                   │ ◄──── GET + ETag ──────────┤                          │
+   │                   │ ◄──── PUT status=DONE ─────┤                          │
    │                   │ ◄──── system_status ON/RUNNING                        │
    │ ◄── stream ───────┤                            │                          │
    │ "Sistem berjalan — konveyor RUNNING."           │                          │
 ```
 
+Jika E-stop terjadi saat pendorong maju, ESP32 memperkirakan waktu mundur
+sesuai bagian gerakan maju yang telah ditempuh. Jika sudah mundur, hanya
+sisa waktu mundur yang dipakai. Pemulihan dimulai saat START, sebelum ESP32
+mengirim `$CMD,START`. STOP membatalkan START yang menunggu, menghentikan
+pemulihan, dan menyimpan sisa gerakan untuk START berikutnya. Dorongan biasa
+yang sudah dimulai tetap diselesaikan saat STOP.
+
+ESP32 mencocokkan `command` dan `issued_at` sebelum menulis hasil. Setiap
+perubahan status memakai versi (ETag) dari GET terakhir. Bila perintah
+berganti sebelum PUT, Firebase menolak penulisan lama dengan HTTP 412.
+
 Perintah yang lebih tua dari 30 detik diabaikan (`FAILED`, reason `EXPIRED`),
-supaya ESP32 yang baru menyala tidak menjalankan perintah lama. Jika STM32
+supaya ESP32 yang baru menyala tidak menjalankan perintah lama. Selama jam NTP
+belum sinkron, START hanya diterima jika muncul setelah polling berhasil
+sebelumnya (paling lama 30 detik lalu); START yang sudah ada saat alat menyala
+ditolak `EXPIRED`, tekan START lagi. Saat jam belum sinkron, STOP tetap diteruskan. Jika STM32
 membalas `$NAK`, ESP32 menulis `status=FAILED` beserta `reason` (mis.
 `LOCAL_RESET`) dan aplikasi langsung menampilkan pesannya tanpa menunggu batas
 waktu. Aplikasi menunggu
@@ -433,8 +485,9 @@ Pemilahan ada di `sorter.cpp` (alur dan waktu) dan `sort_rules.c` (aturan
 klasifikasi). Pemilah berjalan sebagai task FreeRTOS sendiri di **core 1**
 dengan prioritas 20 (`SORTER_TASK_CORE`, `SORTER_TASK_PRIORITY`) dan memeriksa
 sensor tiap 5 ms. Wi-Fi dan lwIP Arduino-ESP32 berjalan di core 0, sedangkan
-`loop()` (HTTPS ke Firebase) berjalan di core 1 dengan prioritas 1, jadi request
-jaringan yang memblok tidak bisa menunda tick pemilah.
+`loop()` (UART, ultrasonik; prioritas 2) dan task `network` (HTTPS ke Firebase;
+prioritas 1) berjalan di core 1, jadi request jaringan yang memblok tidak bisa
+menunda tick pemilah.
 
 Bukti di pengujian: dalam mode normal, ESP32 mencetak satu baris CSV tiap
 10 detik (`SORTER_JITTER_LOG 1`):
@@ -451,21 +504,47 @@ melaporkan konveyor berjalan.
 
 Ada dua mode, dipilih dengan `SORT_MODE_PER_SENSOR` di `config.h`.
 
+Pada kedua mode, tiap kanal harus aktif terus selama 20 ms
+(`STATION_MIN_ACTIVE_MS`). Pulsa pendek yang terpisah tidak digabung.
+Kanal yang aktif lebih dari 5 detik diabaikan sampai bebas selama 150 ms.
+Sharp IR dan soil memakai median lima pembacaan. Nilai soil 0 diabaikan.
+Gunakan `$CAL,ON` untuk memeriksa respons terhadap sampel asli.
+
+### Antrean servo ESP32
+
+Pemilahan, tes manual, dan pemulihan setelah E-stop berbagi satu giliran.
+Setelan awal satu siklus adalah maju 500 ms, netral 100 ms, mundur 500 ms,
+lalu netral 60 ms sebelum PWM dilepas. Dengan jeda `SERVO_REST_MS` (120 ms)
+setelah PWM dilepas, jarak antarawal gerakan minimal 1.280 ms. Ini berlaku untuk
+semua pendorong, termasuk dua permintaan berurutan pada servo yang sama.
+
+- Saat sabuk bergerak, permintaan otomatis yang sudah jatuh tempo mendapat
+  prioritas atas tes manual. Permintaan yang terlambat lebih dari
+  `PUSH_LATE_TOLERANCE_MS` (150 ms) dilaporkan gagal agar pendorong tidak
+  mengenai benda berikutnya. Beri jarak antarbarang saat pengujian.
+- Uji dengan sabuk berhenti. Kirim `$TES,1`, `$TES,0`, dan `$TES,2` di tiga
+  baris terpisah dalam satu detik. Periksa log `[TES]` dan gerakan logam,
+  organik, lalu recyclable. Pastikan setiap servo berhenti sebelum yang
+  berikutnya bergerak. `$TES` dan `$GES` berbagi antrean FIFO dengan kapasitas
+  delapan perintah tunggu. Perintah tambahan ditolak saat penuh.
+- Perintah STOP membatalkan tes yang menunggu. E-stop juga melepas PWM
+  aktif dan menyimpan perkiraan sisa gerakan mundur untuk pemulihan saat START.
+
 ### Mode satu sensor, satu servo (`SORT_MODE_PER_SENSOR 1`, bawaan)
 
 Setiap servo punya sensor sendiri yang dipasang tepat **sebelum** servonya,
 dengan urutan di sepanjang sabuk:
 
 ```
-corong → [induktif]→servo logam → [soil moisture + kapasitif]→servo organik
+corong → [induktif]→servo logam → [soil moisture]→servo organik
        → [Sharp IR + LDR/laser]→servo recyclable → ujung sabuk (anorganik & lainnya)
 ```
 
 | Stasiun | Sensor pemicu | Servo | Syarat |
 |---|---|---|---|
-| 1 | Induktif LJ12A3-4-Z | Logam, GPIO 26 | aktif ≥ `STATION_MIN_ACTIVE_MS` |
-| 2 | Soil moisture (≤ `SOIL_WET_RAW`) atau kapasitif | Organik, GPIO 25 | aktif ≥ `STATION_MIN_ACTIVE_MS` |
-| 3 | Sharp IR (samping, setinggi ±45 mm) **atau** LDR + laser terang (±15 mm) | Recyclable, GPIO 27 | sinar Sharp terpotong (botol) atau pantulan laser kuat (kertas), ≥ `STATION_MIN_ACTIVE_MS` |
+| 1 | Induktif PNP | Logam, GPIO 26 | aktif ≥ `STATION_MIN_ACTIVE_MS` |
+| 2 | Soil moisture (≤ `SOIL_WET_RAW`) | Organik, GPIO 27 | aktif ≥ `STATION_MIN_ACTIVE_MS` |
+| 3 | Sharp IR (samping, setinggi ±45 mm) **atau** LDR + laser terang (±15 mm) | Recyclable, GPIO 23 | sinar Sharp terpotong (botol) atau pantulan laser kuat (kertas), ≥ `STATION_MIN_ACTIVE_MS` |
 | 4 | Tidak ada sensor (ujung sabuk) | tidak ada | anorganik & sampah lain yang tidak terdeteksi; jatuh di ujung sabuk, **tidak tercatat** di aplikasi |
 
 Semua sensor dipasang di **satu sisi**, yaitu dinding tempat crank slider
@@ -476,21 +555,18 @@ Servo bergerak pada `saat terdeteksi + STATION_*_SENSOR_TO_PUSHER_MM ÷
 BELT_SPEED_MM_S`. Isi jarak itu dengan jarak sensor ke tengah pendoronginya;
 isi `0` jika sensor tepat di depan pendorong. Servo tetap bergerak
 bergiliran. Stasiun logam sengaja paling depan: kaleng sudah terdorong
-sebelum sampai ke sensor kapasitif dan sensor kelembapan di stasiun organik
-(`STATION_ORGANIK_USE_CAPACITIVE 1`). Setel potensiometer sensor kapasitif
-supaya botol plastik kosong tidak memicunya. LDR + laser dipasang di stasiun
-recyclable untuk kertas (`STATION_RECYCLABLE_USE_LDR 1`); setel potensiometer
-modul LDR agar kertas putih = `ldr=1`, sedangkan kresek dan sabuk kosong = `ldr=0`.
+sebelum sampai ke sensor kelembapan di stasiun organik.
+Setel ambang LDR agar kertas putih menghasilkan `ldr=1` dan sabuk kosong `ldr=0`.
 
 Saat `$CAL,ON`, setiap deteksi mencetak `[STASIUN] ...` dan baris
-`CSV,servo,lama_ms,tinggi_mm,ldr,induktif,kapasitif,soil,raindrop`.
+`CSV,servo,lama_ms,tinggi_mm,ldr_terang,induktif,soil_raw`.
 
 ### Mode zona gabungan (`SORT_MODE_PER_SENSOR 0`): alur satu item
 
 1. Item masuk zona sensor: salah satu sensor aktif (Sharp IR melihat benda,
-   induktif/kapasitif LOW, soil moisture ≤ `SOIL_WET_RAW`, atau raindrop basah).
+   induktif HIGH atau soil moisture ≤ `SOIL_WET_RAW`).
 2. Selama di zona, ciri dikumpulkan: tinggi maksimum dari Sharp IR, pantulan
-   laser dari LDR, induktif, kapasitif, raindrop, dan soil moisture terendah.
+   laser dari LDR, induktif, dan soil moisture terendah.
 3. Setelah semua sensor tidak aktif selama `ITEM_GAP_MS` (150 ms), item
    diklasifikasi.
 4. Pendorong digerakkan saat item tepat di depannya:
@@ -509,21 +585,20 @@ Aturan pertama yang cocok dipakai:
 | Urutan | Syarat | Kategori |
 |---|---|---|
 | 1 | Induktif aktif | logam |
-| 2 | Soil moisture ≤ `SOIL_WET_RAW` atau raindrop basah | organik |
+| 2 | Soil moisture ≤ `SOIL_WET_RAW` | organik |
 | 3 | Tinggi ≥ `BOTTLE_MIN_HEIGHT_MM` dan LDR terang (`STYROFOAM_BY_LDR 1`) | anorganik (styrofoam) |
-| 3 | Tinggi ≥ `BOTTLE_MIN_HEIGHT_MM` | recyclable (botol) |
-| 4 | Kapasitif aktif (`CAPACITIVE_MEANS_ORGANIC 1`) | organik |
+| 4 | Tinggi ≥ `BOTTLE_MIN_HEIGHT_MM` | recyclable (botol) |
 | 5 | Tinggi ≤ `PAPER_MAX_HEIGHT_MM` dan LDR terang (`PAPER_BY_LDR 1`) | recyclable (kertas) |
 | 6 | Selain itu | anorganik (residu) |
 
 Aturan styrofoam dan kertas **mati secara bawaan** (`0`), karena ambang LDR
-hanya bisa disetel di alat Anda (potensiometer modul LDR). Sebelum
+hanya bisa disetel di alat Anda (ambang ADC LDR). Sebelum
 dikalibrasi, kertas akan masuk anorganik.
 
 ### Cek sensor soil moisture saja
 
 Sketch [`esp32/SoilMoistureTest`](esp32/SoilMoistureTest/SoilMoistureTest.ino)
-hanya butuh board ESP32 dan sensor soil (VCC 3V3, GND, AOUT ke GPIO 36),
+hanya butuh board ESP32 dan sensor soil (VCC 3V3, GND, AOUT ke GPIO 34),
 tanpa Wi-Fi atau sensor lain. Buka di Arduino IDE, pilih board **ESP32 Dev
 Module**, upload, lalu buka Serial Monitor 115200 baud:
 
@@ -547,32 +622,46 @@ raw=1612 (1598-1630)  1325 mV  basah  93%  BASAH -> organik  | sesi min=1598 mak
      `MOTOR_B_DUTY` di STM32 diubah.
    - `PUSHER_*_DISTANCE_MM` dan `BELT_END_DISTANCE_MM`: jarak dari tengah zona
      sensor ke tengah tiap pendorong dan ke ujung sabuk.
-2. **Uji pendorong**: ketik `$TES,0`, `$TES,1`, `$TES,2` di Serial Monitor.
-   Setel `SERVO_HOME_DEG` / `SERVO_PUSH_DEG` sampai crank slider mundur dan
-   maju penuh tanpa menabrak.
+2. **Kalibrasi gerak bolak-balik** (MG996R 360°). Satu dorongan menargetkan
+   0° → 180° → 0° dengan membalik arah. Tanpa sensor posisi, sudut bergantung
+   pada waktu, beban dan tegangan. Uji setiap servo dengan sabuk berhenti.
+   1. Putuskan daya alat. Pastikan pendorong mundur penuh dan tandai posisi
+      awal serta titik 180° pada mekanisme. ESP32 menganggap posisi saat
+      dinyalakan sebagai 0°.
+   2. Setelah area gerak kosong, nyalakan alat dan kirim `$TES,<n>` sekali
+      (0 organik, 1 logam, 2 recyclable). Amati titik balik dan posisi akhir.
+   3. Jika arah maju terbalik, ubah `SERVO_*_RUN_US` dari 2000 ke 1000.
+      Pulsa mundur dihitung otomatis di sisi lain `SERVO_NEUTRAL_US`.
+   4. Di `config.h`, kurangi `SERVO_*_PUSH_MS` jika titik balik melewati 180°,
+      atau tambah jika kurang. Setelah itu sesuaikan `SERVO_*_RETURN_MS`
+      hingga berhenti di tanda awal. Unggah ulang setelah mengubah setelan.
+   5. Ulangi beberapa siklus untuk memeriksa pergeseran. `$GES,<n>,<ms>`
+      hanya untuk koreksi manual singkat searah maju, tanpa gerak balik.
+      Periksa kembali posisi jika koreksi terputus oleh E-stop.
 3. **Mode kalibrasi**: ketik `$CAL,ON`. Tiap 250 ms muncul nilai mentah:
 
    ```
-   [CAL] sharp=302mm (kosong) 980mV | ldr=0 induktif=0 kapasitif=0 soil=2875 raindrop=0
+   [CAL] sharp=302mm (kosong) 980mV | ldr=0 induktif=0 soil=2875 ldr_raw=3100
    ```
 
    Saat sabuk kosong, isi `SHARP_SIDE_EMPTY_DISTANCE_MM` dengan nilai `sharp=`
    (mode samping; mode atas: `SHARP_BELT_DISTANCE_MM`). Lewatkan botol: harus
    muncul `TERPOTONG`; kresek pipih: tetap `kosong`. Lalu
-   pastikan induktif dan kapasitif 0. Letakkan kertas putih di
-   bawah laser lalu putar potensiometer modul LDR sampai `ldr=1`; dengan
+   pastikan induktif 0. Letakkan kertas putih di
+   pencahayaan uji lalu setel ambang ADC LDR sampai `ldr=1`; dengan
    kresek atau plastik bening harus kembali `ldr=0`. Jika jarak Sharp IR
    meleset dari penggaris, sesuaikan `SHARP_CURVE_A` / `SHARP_CURVE_B`.
 4. **Kumpulkan data**: lewatkan 10–20 sampel per kategori melalui zona sensor
    (dengan konveyor berjalan, atau digeser dengan tangan saat konveyor diam).
-   Untuk setiap item muncul baris:
+   Contoh keluaran untuk mode zona gabungan (`SORT_MODE_PER_SENSOR 0`)
 
    ```
-   CSV,420,62,0,0,0,2810,0,recyclable,Botol (tinggi)
+   CSV,lama_ms,tinggi_mm,ldr_terang,induktif,soil_raw,kategori,alasan
+   CSV,420,62,0,0,2810,recyclable,Botol (tinggi)
    ```
 
    Kolomnya: lama di zona (ms), tinggi (mm), LDR terang, induktif,
-   kapasitif, soil terendah, raindrop, kategori, alasan. Salin semua baris `CSV,` ke
+   soil terendah, kategori, alasan. Salin semua baris `CSV,` ke
    Excel, lalu tentukan ambang yang paling memisahkan kategori, misalnya
    tinggi botol vs gelas plastik. **Pakai sampel yang berbeda** untuk uji akurasi
    100 sampel nanti.
@@ -581,13 +670,11 @@ raw=1612 (1598-1630)  1325 mV  basah  93%  BASAH -> organik  | sesi min=1598 mak
 Setiap item juga mencetak `[ITEM] ... keputusan N ms setelah item lewat`,
 yang bisa dipakai sebagai data uji waktu deteksi (FR-01).
 
-### Kecepatan servo
+### Waktu dorongan
 
-`SERVO_SPEED_DEG_S 0` membuat servo bergerak secepat kemampuannya (±0,5 dtk
-untuk 180°). Jika sampah terlempar terlalu keras atau crank slider
-menghentak, isi misalnya `240` (180° dalam 0,75 dtk) atau `180` (1 dtk).
-Satu siklus maju-mundur jadi lebih lama, jadi pastikan pendorong sudah
-kembali sebelum item berikutnya untuk pendorong yang sama tiba.
+Pendorong maju penuh setelah `SERVO_*_PUSH_MS` (bawaan 0,5 detik). Atur
+`STATION_*_SENSOR_TO_PUSHER_MM` di alat sampai dorongan mengenai tengah sampah,
+dan beri jarak waktu antarbarang lebih dari satu siklus termasuk jeda.
 
 ---
 
@@ -639,8 +726,8 @@ lebih tua dari 15 detik. Karena itu heartbeat 5 detik di ESP32 wajib ada.
 1. Ketik `$CAL,ON`. Gerakkan kaleng, sisa makanan, dan botol di bawah zona
    sensor dengan tangan; baris `[ITEM]` dan `CSV,` harus muncul dengan
    kategori yang masuk akal.
-2. Ketik `$TES,0`, `$TES,1`, `$TES,2`; ketiga pendorong harus maju lalu
-   mundur.
+2. Ketik `$TES,0`, `$TES,1`, `$TES,2`; tiap pendorong harus maju lalu
+   mundur dan berhenti di tanda posisi awal (bagian 6 langkah 2).
 3. Ketik `$SIM,ON` lalu tekan START di aplikasi. Pemilah kini aktif seolah
    sabuk berjalan: lewatkan sampah dengan tangan, dan pendorong yang sesuai
    bergerak setelah jeda jarak ÷ kecepatan sabuk. Hasilnya muncul di aplikasi.
@@ -648,24 +735,28 @@ lebih tua dari 15 detik. Karena itu heartbeat 5 detik di ESP32 wajib ada.
 **Tahap 3: STM32 sendiri.**
 
 1. Sambungkan adaptor USB-TTL ke PA2/PA3 dan buka terminal serial 115200.
-   Sambungkan PB12 ke GND (atau pasang tombol E-stop).
-2. Ketik `$CMD,START`; kedua motor berputar perlahan naik (soft start) dan
+   Pasang kontak NC2 E-stop antara PB8 dan GND.
+2. Ketik `$CMD,START*26`; kedua motor berputar perlahan naik (soft start) dan
    STM32 membalas `$ACK,START`, lalu `$STS,RUN,0` tiap detik.
    Checksum wajib: ketik `$CMD,START*26` (bukan `$CMD,START`).
-3. Lepas kabel PB12 (atau tekan E-stop): motor berhenti dan muncul
-   `$STS,STOP,3`. Pasang lagi: muncul `$STS,STOP,5` dan `$CMD,START*26` dibalas
+3. Tekan E-stop: motor berhenti dan muncul
+   `$STS,STOP,3`. Lepaskan E-stop: muncul `$STS,STOP,5` dan `$CMD,START*26` dibalas
    `$NAK,START,LOCAL_RESET`. Tekan tombol KEY/RESET (PA0): muncul
    `$STS,STOP,0`, motor tetap diam, lalu `$CMD,START*26` diterima.
 4. Tanpa `$PING*10`, motor berhenti setelah 5 detik dengan `$STS,STOP,4`. Ini
-   memang perilaku keamanannya. Untuk uji lebih lama, ketik `$PING` berkala
-   atau set `LINK_TIMEOUT_MS 0` sementara.
+   memang perilaku keamanannya. Untuk uji lebih lama, kirim `$PING*10` setiap detik.
 
-**Tahap 4: semua tersambung.** Ketik `$SIM,OFF` di Serial Monitor ESP32,
-sambungkan UART, lalu uji START/STOP dari aplikasi, pemilahan dengan sabuk
+**Tahap 4: semua tersambung.** Hentikan simulasi dengan `$CMD,STOP`, tunggu
+status STOP, lalu ketik `$SIM,OFF` di Serial Monitor ESP32. Sambungkan UART,
+periksa `$PING`, lalu uji START/STOP dari ESP32 dan aplikasi, pemilahan dengan sabuk
 berjalan, dan tombol darurat. Saat E-stop ditekan, aplikasi menampilkan
 "Tombol darurat ditekan" dan item yang masih di sabuk dilaporkan gagal. Setelah
 E-stop dilepas, START dari aplikasi harus menampilkan "Reset tombol di mesin
 diperlukan" sampai tombol RESET ditekan.
+
+Uji juga E-stop **saat pendorong sedang maju**: lepaskan tombol lalu tekan RESET;
+pendorong harus tetap diam. Setelah START, pendorong harus langsung mundur
+ke arah tanda posisi awal sebelum sabuk berjalan.
 
 ---
 
@@ -681,18 +772,19 @@ diperlukan" sampai tombol RESET ditekan.
 | Kapasitas selalu 0% atau 100% | Kalibrasi `BIN_EMPTY_DISTANCE_CM` / `BIN_FULL_DISTANCE_CM`; lihat nilai `jarak=` di Serial Monitor |
 | Kapasitas tidak muncul ("Data unavailable") | Sensor tidak terbaca (`sensor belum terbaca`), periksa wiring dan pembagi tegangan ECHO |
 | Perintah START "FAILED" | STM32 tidak membalas `$ACK` dalam 3 detik (`NO_REPLY`), tombol darurat aktif (`ESTOP`), atau menunggu reset lokal (`LOCAL_RESET`) |
-| Aplikasi selalu "Tombol darurat ditekan" | Tombol E-stop belum terpasang atau kontak NC2 putus. Periksa kabel PB12–GND; lepaskan tombol (putar), tekan RESET (PA0), lalu START |
+| Aplikasi selalu "Tombol darurat ditekan" | Tombol E-stop belum terpasang atau kontak NC2 putus. Periksa kabel PB8–GND; lepaskan tombol (putar), tekan RESET (PA0), lalu START |
 | "Reset tombol di mesin diperlukan" | Gangguan tombol darurat/arus berlebih masih terkunci. Pastikan sabuk aman, tekan tombol RESET (PA0) di mesin, lalu START |
 | `[STM] frame ditolak (kode 2)` | Frame UART tanpa checksum atau checksum salah. Periksa GND bersama dan jauhkan kabel UART dari kabel motor |
-| `sharp_ir=GAGAL` / `sharp=--` terus | Cek VCC 5 V, GND, dan kabel output ke GPIO 39. Pastikan sensor ≥ 10 cm dari sabuk (di bawah 10 cm kurvanya berbalik) |
-| `[CAL] ldr=1` terus | Putar potensiometer modul LDR sampai 0 saat tidak ada benda; pastikan tudung LDR menghalangi cahaya ruangan |
-| `[CAL] induktif=1` / `kapasitif=1` terus padahal tidak ada benda | Resistor pull-up 10 kΩ belum dipasang, atau sensor mendeteksi rangka besi di dekatnya |
+| `sharp_ir=GAGAL` / `sharp=--` terus | Cek VCC 5 V, GND, dan kabel output ke GPIO 32. Pastikan sensor ≥ 10 cm dari sabuk (di bawah 10 cm kurvanya berbalik) |
+| `[CAL] ldr=1` terus | Setel ambang ADC LDR sampai 0 saat tidak ada benda; pastikan tudung LDR menghalangi cahaya ruangan |
+| `[CAL] induktif=1` terus padahal tidak ada benda | Cek level idle konverter PNP dan apakah sensor mendeteksi rangka besi di dekatnya |
 | `sensor aktif terus > 5000 ms` | Ada sampah tersangkut, sisa makanan menempel di sensor soil, atau ambang salah. Sensor itu diabaikan sampai normal kembali |
 | `terlambat ... ke pendorong` | Item baru selesai diklasifikasi setelah lewat pendorong. Jauhkan pendorong organik dari zona sensor, perlambat sabuk, atau perkecil `ITEM_GAP_MS` |
 | Pendorong mendorong terlalu cepat / terlambat | `BELT_SPEED_MM_S` atau jarak pendorong salah. Ukur ulang (bagian 6) |
-| `pendorong ... masih bergerak, item terlewat` | Dua item untuk pendorong yang sama terlalu dekat. Perbaiki singulation atau percepat servo |
-| ESP32 restart saat servo bergerak (`Brownout detector was triggered`) | Servo masih mengambil daya dari jalur ESP32. Pakai LM2596 kedua (6 V) terpisah, kapasitor 1000 µF, dan biarkan `SERVO_DETACH_WHEN_IDLE 1` |
+| `pendorong ... terlambat, item terlewat` | Dua item terlalu dekat. Beri jarak lebih dari satu siklus termasuk jeda |
+| Pendorong makin lama berhenti makin jauh dari posisi awal | Periksa tegangan dan kalibrasi ulang `SERVO_*_PUSH_MS` serta `SERVO_*_RETURN_MS` (bagian 6) |
+| ESP32 restart saat servo bergerak (`Brownout detector was triggered`) | Servo masih mengambil daya dari jalur ESP32. Pakai LM2596 kedua (5 V) terpisah dan kapasitor 1000 µF |
 
-**Catatan keamanan prototype.** ESP32 memakai HTTPS tanpa verifikasi
-sertifikat (`setInsecure()`). Untuk tahap lanjut, pasang root CA Google
-dengan `client_.setCACert(...)` di `firebase_rtdb.cpp`.
+**Koneksi Firebase.** Gunakan Arduino-ESP32 3.3.12 dengan bundel CA bawaan.
+Firmware menunggu sinkronisasi waktu NTP sebelum memverifikasi sertifikat
+HTTPS. Bila login belum dimulai, periksa koneksi internet, DNS dan NTP.

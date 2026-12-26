@@ -22,8 +22,11 @@ class ConnectionBanner extends StatelessWidget {
           c.offlineReason == OfflineReason.phoneOffline
               ? 'Ponsel tidak terhubung ke server. Nilai di bawah adalah data '
                   'terakhir, bukan data real-time.'
-              : 'Sistem pemilah tidak mengirimkan data. Nilai di bawah adalah '
-                  'data terakhir, bukan data real-time.',
+              : c.anyBinFresh
+                  ? 'Sistem pemilah tidak mengirimkan data. Kapasitas tempat '
+                      'sampah tetap diperbarui dari sensor volume.'
+                  : 'Sistem pemilah tidak mengirimkan data. Nilai di bawah adalah '
+                      'data terakhir, bukan data real-time.',
           null,
         ),
       OverallState.error when c.streamError != null => (

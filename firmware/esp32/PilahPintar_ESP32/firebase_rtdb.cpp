@@ -3,31 +3,6 @@
 #include "firebase_rtdb.h"
 
 #include <ArduinoJson.h>
-#include <WiFi.h>
-#include <sys/time.h>
-
-#if NET_LOG
-namespace {
-
-uint64_t nowEpochMs() {
-  struct timeval tv;
-  gettimeofday(&tv, nullptr);
-  if (tv.tv_sec < 1700000000) return 0;  // jam belum tersinkron NTP
-  return (uint64_t)tv.tv_sec * 1000ULL + tv.tv_usec / 1000;
-}
-
-// Nama node dari URL (tanpa token), mis. "commands/latest" atau "auth/signin".
-String nodeOf(const String &url, const String &databaseUrl) {
-  if (url.startsWith(databaseUrl)) {
-    const int start = databaseUrl.length() + 1;
-    const int end = url.indexOf(".json");
-    return url.substring(start, end > start ? end : url.length());
-  }
-  return url.indexOf("signInWithPassword") >= 0 ? "auth/signin" : "auth/refresh";
-}
-
-}  // namespace
-#endif
 
 void FirebaseRtdb::begin(const char *apiKey, const char *databaseUrl,
                          const char *email, const char *password) {
@@ -37,12 +12,12 @@ void FirebaseRtdb::begin(const char *apiKey, const char *databaseUrl,
   email_ = email;
   password_ = password;
 
-  // Prototype: sertifikat server tidak diverifikasi. Untuk produksi, pasang
-  // root CA Google dengan client_.setCACert(...).
-  client_.setInsecure();
+  // Verify both the trust chain and the hostname with the ESP32 core bundle.
+  client_.useBuiltinCACertBundle();
   http_.setReuse(true);
-  http_.setTimeout(8000);
-  http_.setConnectTimeout(8000);
+  http_.setTimeout(HTTP_RESPONSE_TIMEOUT_MS);
+  http_.setConnectTimeout(HTTP_CONNECT_TIMEOUT_MS);
+  client_.setHandshakeTimeout(TLS_HANDSHAKE_TIMEOUT_S);
 }
 
 String FirebaseRtdb::url(const String &path) const {
@@ -59,16 +34,19 @@ void FirebaseRtdb::storeToken(const String &idToken, const String &refreshToken,
 
 bool FirebaseRtdb::request(const char *method, const String &url,
                            const String *body, String *response,
-                           const char *contentType) {
-#if NET_LOG
-  const bool reused = client_.connected();  // koneksi TLS lama dipakai ulang
-  const uint32_t startMs = millis();
-#endif
-  if (!http_.begin(client_, url)) {
+                           const char *contentType, String *responseEtag,
+                           const String *ifMatch) {
+  if (!url.startsWith("https://") || !http_.begin(client_, url)) {
     lastError_ = "HTTP begin gagal";
     return false;
   }
   http_.addHeader("Content-Type", contentType);
+  if (responseEtag) {
+    const char *headers[] = {"ETag"};
+    http_.collectHeaders(headers, 1);
+    http_.addHeader("X-Firebase-ETag", "true");
+  }
+  if (ifMatch) http_.addHeader("If-Match", *ifMatch);
 
   int code;
   if (strcmp(method, "GET") == 0) {
@@ -82,21 +60,15 @@ bool FirebaseRtdb::request(const char *method, const String &url,
   }
 
   String payload = code > 0 ? http_.getString() : String();
+  if (responseEtag) *responseEtag = http_.header("ETag");
   http_.end();
   if (response) *response = payload;
-#if NET_LOG
-  // NET,epoch_ms,method,node,http_code,duration_ms,rssi_dbm,reused
-  Serial.printf("NET,%llu,%s,%s,%d,%lu,%d,%d\n", nowEpochMs(), method,
-                nodeOf(url, databaseUrl_).c_str(), code,
-                (unsigned long)(millis() - startMs), (int)WiFi.RSSI(), reused ? 1 : 0);
-#endif
-
   if (code >= 200 && code < 300) {
     lastError_ = "";
     return true;
   }
-  lastError_ = String(method) + " " + code + ": " +
-               (code > 0 ? payload.substring(0, 160) : http_.errorToString(code));
+  lastError_ = String(method) + " " + code;
+  if (code < 0) lastError_ += ": " + http_.errorToString(code);
   if (code == 401) idToken_ = "";  // token kedaluwarsa/ditolak -> login ulang
   return false;
 }
@@ -154,8 +126,16 @@ bool FirebaseRtdb::ensureAuth() {
   return signIn();
 }
 
-bool FirebaseRtdb::get(const String &path, String &response) {
-  return request("GET", url(path), nullptr, &response);
+bool FirebaseRtdb::get(const String &path, String &response, String *etag) {
+  return request("GET", url(path), nullptr, &response, "application/json", etag);
+}
+
+bool FirebaseRtdb::putIfMatch(const String &path, const String &json, const String &etag) {
+  if (etag.isEmpty()) {
+    lastError_ = "ETag Firebase tidak tersedia";
+    return false;
+  }
+  return request("PUT", url(path), &json, nullptr, "application/json", nullptr, &etag);
 }
 
 bool FirebaseRtdb::patch(const String &path, const String &json) {

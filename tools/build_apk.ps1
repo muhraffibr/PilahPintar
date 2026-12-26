@@ -7,11 +7,7 @@
     .\tools\build_apk.ps1                 # mode simulasi
     .\tools\build_apk.ps1 -Firebase       # mode Firebase (butuh firebase_config.json)
 
-  Hasil build:
-    - Selalu disalin ke root proyek: PilahPintar-<versi>-<mode>-arm64.apk
-      (diabaikan git).
-    - Build -Firebase juga disalin ke apk\PilahPintar-firebase-arm64.apk.
-      File ini ikut ter-commit; namanya tetap agar link di GitHub tidak putus.
+  APK disimpan secara lokal di output/ dan diabaikan Git.
 #>
 param(
   [switch]$Firebase
@@ -57,22 +53,12 @@ try {
   if ($exitCode -ne 0) { throw "flutter build gagal ($exitCode)" }
   $version = (Select-String -Path 'pubspec.yaml' -Pattern '^version:\s*([^+\s]+)').Matches[0].Groups[1].Value
   $built = Join-Path $Root 'build\app\outputs\flutter-apk\app-arm64-v8a-release.apk'
-  $target = Join-Path $Root "PilahPintar-$version-$suffix-arm64.apk"
-  Copy-Item $built $target -Force
-  Write-Host "APK siap: $target"
-
-  if ($Firebase) {
-    $apkDir = Join-Path $Root 'apk'
-    New-Item -ItemType Directory -Force $apkDir | Out-Null
-    $shared = Join-Path $apkDir 'PilahPintar-firebase-arm64.apk'
-    Copy-Item $built $shared -Force
-    $sizeMb = [math]::Round((Get-Item $shared).Length / 1MB, 1)
-    Write-Host "Disalin ke: $shared (versi $version, $sizeMb MB)"
-    Write-Host 'Unggah ke GitHub dengan:'
-    Write-Host '  git add apk'
-    Write-Host "  git commit -m `"Perbarui APK $version`""
-    Write-Host '  git push'
-  }
+  $out = Join-Path $Root 'output'
+  New-Item -ItemType Directory -Path $out -Force | Out-Null
+  $buildNumber = (Select-String -Path 'pubspec.yaml' -Pattern '^version:\s*[^+]+\+(\d+)').Matches[0].Groups[1].Value
+  $target = Join-Path $out "PilahPintar-$version-build$buildNumber-$suffix-arm64.apk"
+  Copy-Item -LiteralPath $built -Destination $target -Force
+  Write-Host "APK lokal: $target"
 } finally {
   Pop-Location
 }

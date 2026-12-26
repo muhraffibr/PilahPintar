@@ -73,7 +73,7 @@ pp_result_t pp_parse_body_ex(const char *body, size_t len, pp_msg_t *out,
       }
       token++;
       start = i + 1;
-    } else if (body[i] == '$') {
+    } else if (body[i] == '$' || (unsigned char)body[i] < 0x20) {
       return PP_ERR_FORMAT;
     }
   }
@@ -88,10 +88,10 @@ pp_result_t pp_reader_feed(pp_reader_t *r, char c, pp_msg_t *out) {
     return PP_NONE;
   }
   if (!r->in_frame) return PP_NONE; /* abaikan noise di luar frame */
-  if (c == '\r') return PP_NONE;
   if (c == '\n') {
     r->in_frame = false;
     if (r->overflow) return PP_ERR_OVERFLOW;
+    if (r->len && r->buf[r->len - 1] == '\r') r->len--;
     r->buf[r->len] = '\0';
     return pp_parse_body_ex(r->buf, r->len, out, r->allow_no_checksum);
   }

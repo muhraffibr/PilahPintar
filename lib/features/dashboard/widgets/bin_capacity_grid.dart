@@ -48,7 +48,7 @@ class BinCapacityCard extends StatelessWidget {
     final p = context.palette;
     final bin = c.binFor(category);
     final level = c.levelFor(category);
-    final stale = !c.deviceOnline;
+    final stale = !c.binFresh(category);
 
     return Semantics(
       button: true,

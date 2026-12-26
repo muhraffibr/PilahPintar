@@ -9,12 +9,13 @@ import '../../core/theme/theme_mode_controller.dart';
 import '../../core/utils/formatters.dart';
 import '../../data/mock/mock_trash_repository.dart';
 import '../../models/app_settings.dart';
+import '../../services/auth_service.dart';
 import '../../services/background_monitor.dart';
 import '../../state/monitoring_controller.dart';
 import '../../widgets/common.dart';
+import 'wifi_setup_screen.dart';
 
 /// Pengaturan: notifikasi & threshold, info sistem, info aplikasi (PRD §7).
-/// Tidak ada login/logout/profil — aplikasi tidak memakai akun pengguna.
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
 
@@ -41,6 +42,23 @@ class SettingsScreen extends StatelessWidget {
                 const _ThemeCard(),
                 const SectionHeader(title: 'System Settings'),
                 const _SystemInfoCard(),
+                if (realDevice) ...[
+                  const SizedBox(height: 12),
+                  AppCard(
+                    padding: EdgeInsets.zero,
+                    child: ListTile(
+                      leading: const Icon(Icons.wifi_tethering_rounded),
+                      title: const Text('Wi-Fi ESP32'),
+                      subtitle: const Text('Atur jaringan alat lewat Bluetooth'),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: () => Navigator.of(context).push(
+                        MaterialPageRoute<void>(
+                          builder: (_) => const WifiSetupScreen(),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
                 if (repo is MockTrashRepository) ...[
                   const SectionHeader(
                     title: 'Mode Simulasi',
@@ -57,6 +75,16 @@ class SettingsScreen extends StatelessWidget {
                 ],
                 const SectionHeader(title: 'Application Information'),
                 const _AppInfoCard(),
+                if (realDevice)
+                  ListTile(
+                    leading: const Icon(Icons.logout),
+                    title: const Text('Keluar dari akun operator'),
+                    onTap: () async {
+                      final auth = context.read<AuthService>();
+                      await BackgroundMonitor.stop();
+                      await auth.signOut();
+                    },
+                  ),
               ],
             ),
           ),

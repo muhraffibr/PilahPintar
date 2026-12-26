@@ -1,13 +1,13 @@
 /*
  * Pemilahan di zona deteksi konveyor bawah: sensor -> klasifikasi -> pendorong.
  *
- * Berjalan sebagai task FreeRTOS sendiri di core 0, sehingga tetap tepat waktu
- * walaupun loop() sedang menunggu HTTPS ke Firebase (bisa ±0,5–1 detik).
+ * Berjalan sebagai task FreeRTOS sendiri di core 1 (prioritas 20), sehingga
+ * tetap tepat waktu walaupun HTTPS ke Firebase sedang memblok task jaringan.
  *
  * Mode SATU SENSOR, SATU SERVO (SORT_MODE_PER_SENSOR 1, bawaan):
  *   Setiap servo punya sensor sendiri yang dipasang tepat sebelum servonya.
  *     induktif (paling depan)               -> servo logam
- *     soil moisture / kapasitif             -> servo organik
+ *     soil moisture  -> servo organik
  *     Sharp IR (botol) / LDR + laser (kertas) -> servo recyclable
  *     ujung sabuk (tanpa sensor)            -> anorganik & lainnya
  *   Begitu sensor stasiun aktif >= STATION_MIN_ACTIVE_MS (Sharp IR: tinggi
@@ -18,9 +18,9 @@
  *
  * Mode zona gabungan (SORT_MODE_PER_SENSOR 0), alur satu item:
  *   1. Item masuk zona sensor: salah satu sensor aktif (Sharp IR melihat benda,
- *      induktif, kapasitif, soil moisture basah, atau raindrop basah).
+ *      induktif, soil moisture basah).
  *   2. Selama di zona, ciri dikumpulkan: tinggi maksimum (Sharp IR), pantulan
- *      laser (LDR), induktif, kapasitif, soil moisture terendah, raindrop.
+ *      laser (LDR), induktif, soil moisture terendah.
  *   3. Semua sensor tidak aktif selama ITEM_GAP_MS -> item diklasifikasi
  *      (sort_rules.c).
  *   4. Pendorong yang sesuai digerakkan saat item lewat di depannya:
@@ -46,6 +46,19 @@ void begin();
 // yang masih di sabuk dilaporkan gagal dan semua pendorong kembali ke posisi awal.
 void setConveyorRunning(bool running);
 
+// Tombol darurat ditekan atau belum di-RESET (dipanggil loop() sebelum
+// setConveyorRunning). Servo tetap mendapat 5 V. Selama aktif, PWM dilepas,
+// antrean dibatalkan dan $TES serta $GES ditolak.
+void setEstop(bool active);
+
+// Tarik kembali pendorong yang terhenti karena E-stop, satu per satu.
+// Dipanggil saat START, sebelum sabuk dijalankan, supaya sabuk tidak berjalan
+// dengan pendorong melintang. Tanpa sisa gerak mundur, selesai tanpa gerakan.
+// Pemilahan tidak aktif sampai selesai.
+void requestHoming();
+void cancelHoming();
+bool homingDone();
+
 // Ambil satu hasil pemilahan; false jika antrean kosong.
 bool popReport(Report &out);
 
@@ -53,8 +66,9 @@ bool popReport(Report &out);
 // Item tetap dideteksi walaupun konveyor berhenti (gerakkan sampah dengan tangan).
 void setCalibration(bool on);
 
-// Gerakkan satu pendorong sekali: 0 organik, 1 logam, 2 recyclable.
-void testPusher(uint8_t index);
+// Uji satu pendorong: 0 organik, 1 logam, 2 recyclable. durMs 0 = satu siklus
+// 0° -> ~180° -> ~0° ($TES). Nilai lain untuk meluruskan secara manual ($GES).
+void testPusher(uint8_t index, uint16_t durMs = 0);
 
 bool distanceSensorOk();  // Sharp IR memberi pembacaan valid
 // Sensor pemilah dibaca? Bawaan mati; aktif hanya saat konveyor berjalan

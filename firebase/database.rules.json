@@ -1,69 +1,157 @@
 {
   "rules": {
-    ".read": true,
+    ".read": false,
     ".write": false,
-
     "system_status": {
-      ".write": "auth != null && root.child('devices').child(auth.uid).val() === true",
+      ".write": "auth != null && root.child('devices').child(auth.uid).val() === true && root.child('operators').child(auth.uid).val() !== true && newData.exists()",
       ".validate": "newData.hasChildren(['system_status', 'conveyor_status', 'connection_status', 'last_updated'])",
-      "system_status": { ".validate": "newData.val() === 'ON' || newData.val() === 'OFF'" },
-      "conveyor_status": { ".validate": "newData.val() === 'RUNNING' || newData.val() === 'STOPPED'" },
-      "connection_status": { ".validate": "newData.val() === 'CONNECTED' || newData.val() === 'DISCONNECTED'" },
-      "last_updated": { ".validate": "newData.isNumber()" },
-      "error": { ".validate": "newData.isString() && newData.val().length <= 200" },
-      "$other": { ".validate": false }
+      "system_status": {
+        ".validate": "newData.val() === 'ON' || newData.val() === 'OFF'"
+      },
+      "conveyor_status": {
+        ".validate": "newData.val() === 'RUNNING' || newData.val() === 'STOPPED'"
+      },
+      "connection_status": {
+        ".validate": "newData.val() === 'CONNECTED' || newData.val() === 'DISCONNECTED'"
+      },
+      "last_updated": {
+        ".validate": "newData.isNumber()"
+      },
+      "error": {
+        ".validate": "newData.isString() && newData.val().length <= 200"
+      },
+      "$other": {
+        ".validate": false
+      },
+      ".read": "auth != null && root.child('operators').child(auth.uid).val() === true && root.child('devices').child(auth.uid).val() !== true"
     },
-
     "bins": {
-      ".write": "auth != null && root.child('devices').child(auth.uid).val() === true",
       "$category": {
         ".validate": "($category === 'organik' || $category === 'recyclable' || $category === 'logam' || $category === 'anorganik') && newData.hasChildren(['category', 'capacity_percentage', 'last_updated'])",
-        "capacity_percentage": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 100" }
-      }
+        "capacity_percentage": {
+          ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 100"
+        },
+        ".write": "auth != null && root.child('devices').child(auth.uid).val() === true && root.child('operators').child(auth.uid).val() !== true && newData.exists()",
+        "category": {
+          ".validate": "newData.val() === $category"
+        },
+        "last_updated": {
+          ".validate": "newData.isNumber()"
+        },
+        "id": {
+          ".validate": "newData.val() === 'bin_' + $category"
+        },
+        "status": {
+          ".validate": "newData.isString() && newData.val().length <= 24"
+        },
+        "$other": {
+          ".validate": false
+        }
+      },
+      ".read": "auth != null && root.child('operators').child(auth.uid).val() === true && root.child('devices').child(auth.uid).val() !== true"
     },
-
     "sortings": {
-      ".write": "auth != null && root.child('devices').child(auth.uid).val() === true",
-      ".indexOn": ["timestamp"],
+      ".indexOn": [
+        "timestamp"
+      ],
       "$id": {
         ".validate": "newData.hasChildren(['category', 'timestamp', 'status'])",
-        "timestamp": { ".validate": "newData.isNumber()" },
-        "status": { ".validate": "newData.val() === 'SUCCESS' || newData.val() === 'FAILED'" }
-      }
+        "timestamp": {
+          ".validate": "newData.isNumber()"
+        },
+        "status": {
+          ".validate": "newData.val() === 'SUCCESS' || newData.val() === 'FAILED'"
+        },
+        ".write": "auth != null && root.child('devices').child(auth.uid).val() === true && root.child('operators').child(auth.uid).val() !== true && !data.exists() && newData.exists()",
+        "item": {
+          ".validate": "newData.isString() && newData.val().length <= 100"
+        },
+        "category": {
+          ".validate": "newData.isString() && newData.val().length <= 32"
+        },
+        "$other": {
+          ".validate": false
+        }
+      },
+      ".read": "auth != null && root.child('operators').child(auth.uid).val() === true && root.child('devices').child(auth.uid).val() !== true"
     },
-
     "commands": {
       "latest": {
-        ".write": true,
-        ".validate": "newData.hasChildren(['command', 'issued_at', 'status'])",
-        "command": { ".validate": "newData.val() === 'START' || newData.val() === 'STOP'" },
-        "issued_at": { ".validate": "newData.isNumber() && newData.val() <= now + 60000" },
-        "status": { ".validate": "newData.val() === 'PENDING' || newData.val() === 'ACK' || newData.val() === 'DONE' || newData.val() === 'FAILED'" },
-        "reason": { ".validate": "newData.isString() && newData.val().length <= 40" },
-        "source": { ".validate": "newData.isString() && newData.val().length <= 40" },
-        "$other": { ".validate": false }
+        ".write": "newData.exists() && ((auth != null && root.child('operators').child(auth.uid).val() === true && root.child('devices').child(auth.uid).val() !== true && newData.child('status').val() === 'PENDING' && newData.child('issued_at').val() === now && !newData.hasChild('reason')) || (auth != null && root.child('devices').child(auth.uid).val() === true && root.child('operators').child(auth.uid).val() !== true && newData.child('command').val() === data.child('command').val() && newData.child('issued_at').val() === data.child('issued_at').val() && newData.child('source').val() === data.child('source').val() && ((data.child('status').val() === 'PENDING' && newData.child('status').val() === 'ACK') || ((data.child('status').val() === 'PENDING' || data.child('status').val() === 'ACK') && (newData.child('status').val() === 'DONE' || newData.child('status').val() === 'FAILED')))))",
+        ".validate": "newData.hasChildren(['command', 'issued_at', 'status', 'source'])",
+        "command": {
+          ".validate": "newData.val() === 'START' || newData.val() === 'STOP'"
+        },
+        "issued_at": {
+          ".validate": "newData.isNumber() && newData.val() <= now"
+        },
+        "status": {
+          ".validate": "newData.val() === 'PENDING' || newData.val() === 'ACK' || newData.val() === 'DONE' || newData.val() === 'FAILED'"
+        },
+        "reason": {
+          ".validate": "newData.isString() && newData.val().length <= 40"
+        },
+        "source": {
+          ".validate": "newData.val() === 'mobile_app'"
+        },
+        "$other": {
+          ".validate": false
+        },
+        ".read": "auth != null && ((root.child('operators').child(auth.uid).val() === true) !== (root.child('devices').child(auth.uid).val() === true))"
       }
     },
-
     "notifications": {
-      ".indexOn": ["timestamp"],
+      ".indexOn": [
+        "timestamp"
+      ],
       "$id": {
-        ".write": true,
+        ".write": "auth != null && root.child('operators').child(auth.uid).val() === true && root.child('devices').child(auth.uid).val() !== true && newData.exists()",
         ".validate": "newData.hasChildren(['type', 'message', 'timestamp', 'is_read'])",
-        "type": { ".validate": "newData.val() === 'ALMOST_FULL' || newData.val() === 'FULL' || newData.val() === 'CONNECTION_LOST' || newData.val() === 'ABNORMAL_STOP' || newData.val() === 'INFO'" },
-        "message": { ".validate": "newData.isString() && newData.val().length <= 200" },
-        "timestamp": { ".validate": "newData.isNumber()" },
-        "is_read": { ".validate": "newData.isBoolean()" }
-      }
+        "type": {
+          ".validate": "newData.val() === 'ALMOST_FULL' || newData.val() === 'FULL' || newData.val() === 'CONNECTION_LOST' || newData.val() === 'ABNORMAL_STOP' || newData.val() === 'INFO'"
+        },
+        "message": {
+          ".validate": "newData.isString() && newData.val().length <= 200"
+        },
+        "timestamp": {
+          ".validate": "newData.isNumber()"
+        },
+        "is_read": {
+          ".validate": "newData.isBoolean()"
+        },
+        "id": {
+          ".validate": "newData.val() === $id"
+        },
+        "category": {
+          ".validate": "newData.isString() && newData.val().length <= 32"
+        },
+        "$other": {
+          ".validate": false
+        }
+      },
+      ".read": "auth != null && root.child('operators').child(auth.uid).val() === true && root.child('devices').child(auth.uid).val() !== true"
     },
-
     "settings": {
-      ".write": true,
+      ".write": "auth != null && root.child('operators').child(auth.uid).val() === true && root.child('devices').child(auth.uid).val() !== true && newData.exists()",
       ".validate": "newData.hasChildren(['notification_enabled', 'almost_full_threshold', 'full_threshold']) && newData.child('almost_full_threshold').val() + 5 <= newData.child('full_threshold').val()",
-      "notification_enabled": { ".validate": "newData.isBoolean()" },
-      "almost_full_threshold": { ".validate": "newData.isNumber() && newData.val() >= 50 && newData.val() <= 95" },
-      "full_threshold": { ".validate": "newData.isNumber() && newData.val() >= 55 && newData.val() <= 100" },
-      "$other": { ".validate": false }
+      "notification_enabled": {
+        ".validate": "newData.isBoolean()"
+      },
+      "almost_full_threshold": {
+        ".validate": "newData.isNumber() && newData.val() >= 50 && newData.val() <= 95"
+      },
+      "full_threshold": {
+        ".validate": "newData.isNumber() && newData.val() >= 55 && newData.val() <= 100"
+      },
+      "$other": {
+        ".validate": false
+      },
+      ".read": "auth != null && ((root.child('operators').child(auth.uid).val() === true) !== (root.child('devices').child(auth.uid).val() === true))"
+    },
+    "operators": {
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid"
+      }
     }
   }
 }

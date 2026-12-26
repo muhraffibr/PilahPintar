@@ -3,6 +3,7 @@
  *
  * - Login memakai Firebase Authentication (Email/Password) akun perangkat.
  * - Token (berlaku 1 jam) diperbarui otomatis.
+ * - Memblok sampai selesai dan tidak thread-safe: hanya untuk task jaringan.
  * - Path tanpa ".json", mis. get("commands/latest", body).
  */
 #pragma once
@@ -21,7 +22,8 @@ class FirebaseRtdb {
   bool ensureAuth();
   bool ready() const { return idToken_.length() > 0; }
 
-  bool get(const String &path, String &response);
+  bool get(const String &path, String &response, String *etag = nullptr);
+  bool putIfMatch(const String &path, const String &json, const String &etag);
   bool patch(const String &path, const String &json);
   bool post(const String &path, const String &json);
 
@@ -31,7 +33,8 @@ class FirebaseRtdb {
   bool signIn();
   bool refresh();
   bool request(const char *method, const String &url, const String *body,
-               String *response, const char *contentType = "application/json");
+               String *response, const char *contentType = "application/json",
+               String *responseEtag = nullptr, const String *ifMatch = nullptr);
   String url(const String &path) const;
   void storeToken(const String &idToken, const String &refreshToken,
                   long expiresInSec);

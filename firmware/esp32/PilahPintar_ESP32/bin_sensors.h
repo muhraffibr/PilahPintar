@@ -1,8 +1,8 @@
 /*
  * Pembacaan kapasitas 4 tempat sampah dengan sensor ultrasonik.
- * Non-blocking per sensor: update() mengukur satu sensor setiap
- * BIN_MEASURE_INTERVAL_MS (median 3 sampel; perubahan kecil diratakan,
- * perubahan >= BIN_JUMP_PCT langsung dipakai).
+ * update() mengirim satu pulsa per giliran, tiga pulsa per sensor.
+ * Minimal 2 sampel sah. Perubahan kecil diratakan, perubahan
+ * >= BIN_JUMP_PCT langsung dipakai.
  */
 #pragma once
 
@@ -18,10 +18,7 @@ void update();
 // Kunci kategori, sama dengan aplikasi & database: organik, recyclable, logam, anorganik.
 const char *key(uint8_t i);
 
-// false jika sensor belum pernah / berkali-kali gagal membaca (tidak dikirim).
-bool valid(uint8_t i);
-
-// 0–100 %.
+// 0–100 %, NAN bila pengukuran terakhir gagal atau belum tersedia.
 float percent(uint8_t i);
 
 // Jarak terakhir (cm) untuk kalibrasi lewat Serial Monitor; -1 jika gagal.

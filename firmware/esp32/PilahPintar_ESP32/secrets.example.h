@@ -17,5 +17,10 @@
 // Akun khusus perangkat: Firebase Console -> Authentication -> Users -> Add user.
 // Lalu salin "User UID" akun ini ke Realtime Database: /devices/<UID> = true.
 // Tanpa langkah itu rules menolak semua tulisan ESP32 (HTTP 401/403).
-#define FIREBASE_DEVICE_EMAIL "esp32@pilahpintar.id"
+#define FIREBASE_DEVICE_EMAIL "esp32@example.invalid"
 #define FIREBASE_DEVICE_PASSWORD "ganti-password-perangkat"
+
+// Isi SSO untuk PEAP. Kosongkan username untuk memilih WIFI_SSID pribadi.
+#define WIFI_EAP_SSID "TelU-Connect"
+#define WIFI_EAP_USERNAME ""
+#define WIFI_EAP_PASSWORD ""

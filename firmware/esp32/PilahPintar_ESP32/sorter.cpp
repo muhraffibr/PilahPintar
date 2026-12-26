@@ -7,6 +7,8 @@
 #include <math.h>
 
 #include "sort_rules.h"
+#include "sensor_filter.h"
+#include "pusher_motion.h"
 
 namespace Sorter {
 namespace {
@@ -19,13 +21,12 @@ constexpr uint32_t kCalPrintMs = 250;
 
 // Bit sensor, untuk mengabaikan sensor yang aktif terus (tersangkut/salah setel).
 // LDR tidak membuka item karena bisa terpengaruh cahaya ruangan.
-constexpr uint8_t kSharp = 1, kInductive = 2, kCapacitive = 4, kSoil = 8, kRain = 16;
-constexpr uint8_t kSharpSamples = 5;  // median 5 sampel (25 ms) meredam derau Sharp IR
+constexpr uint8_t kSharp = 1, kInductive = 2, kSoil = 4;
+constexpr uint8_t kAdcSamples = 5;  // median 5 sampel (25 ms) untuk semua kanal ADC1
 constexpr int kSharpMinMm = 80, kSharpMaxMm = 900;
 
 const sr_config_t kRules = {
     SOIL_WET_RAW,
-    CAPACITIVE_MEANS_ORGANIC != 0,
     BOTTLE_MIN_HEIGHT_MM,
     STYROFOAM_BY_LDR != 0,
     PAPER_MAX_HEIGHT_MM,
@@ -39,20 +40,19 @@ const uint8_t kPusherPins[kPusherCount] = {SERVO_ORGANIK_PIN, SERVO_LOGAM_PIN,
 const uint16_t kPusherDistanceMm[kPusherCount] = {
     PUSHER_ORGANIK_DISTANCE_MM, PUSHER_LOGAM_DISTANCE_MM, PUSHER_RECYCLABLE_DISTANCE_MM};
 
+const PusherConfig kMotion[kPusherCount] = {
+    {SERVO_ORGANIK_RUN_US, SERVO_ORGANIK_PUSH_MS, SERVO_ORGANIK_RETURN_MS},
+    {SERVO_LOGAM_RUN_US, SERVO_LOGAM_PUSH_MS, SERVO_LOGAM_RETURN_MS},
+    {SERVO_RECYCLABLE_RUN_US, SERVO_RECYCLABLE_PUSH_MS, SERVO_RECYCLABLE_RETURN_MS},
+};
+
 struct Pusher {
   Servo servo;
-  uint8_t phase = 0;  // 0 siaga, 1 maju, 2 mundur
-  uint32_t phaseMs = 0;
-  float angle = SERVO_HOME_DEG;
-  int target = SERVO_HOME_DEG;
-  int written = -1;
-  bool attached = false;
+  PusherMotion motion;
 };
 Pusher pushers[kPusherCount];
-uint32_t lastStartMs = 0;
-bool anyStarted = false;
-
-enum class PushResult { Started, Wait, Busy };
+uint32_t lastStopMs = 0;
+bool settling = false;
 
 // Item yang sudah diklasifikasi dan sedang berjalan menuju pendorongnya.
 struct Transit {
@@ -74,24 +74,43 @@ struct Window {
 
 struct Reading {
   bool sharpValid = false;
+  bool sharpObject = false;
   int sharpMm = 0;
   int sharpMv = 0;
   bool inductive = false;
-  bool capacitive = false;
   int soilRaw = 4095;
-  bool raindrop = false;
+  bool wet = false;
+  int ldrRaw = 0;
   bool bright = false;
 } cur;
 
-uint16_t sharpBuf[kSharpSamples] = {0};
-uint8_t sharpIdx = 0;
+struct SensorFilters {
+  SensorFilter inductive, soil, ldr, sharp;
+} filters;
+
+uint16_t sharpBuf[kAdcSamples] = {0};
+uint16_t soilBuf[kAdcSamples] = {0};
+uint16_t ldrBuf[kAdcSamples] = {0};
+uint8_t adcIndex = 0;
 uint32_t sharpValidMs = 0;
+bool sharpSeen = false;
 uint8_t ignored = 0;
 QueueHandle_t reports = nullptr;
 
 volatile bool runningFlag = false;
+volatile bool estopFlag = false;
+volatile bool homeRequest = false;
+// Tidak ada gerakan mundur yang tertunda setelah E-stop.
+volatile bool homed = true;
+int8_t homeIndex = -1;  // pendorong yang sedang dipulihkan
+// Dihitung sekali di awal tick: sabuk berjalan DAN pendorong siap.
+bool beltRunning = false;
 volatile bool calFlag = false;
-volatile int8_t testRequest = -1;
+struct TestRequest {
+  uint8_t index;
+  uint16_t durationMs;
+};
+QueueHandle_t tests = nullptr;
 bool wasRunning = false;
 bool wasCal = false;
 // Sensor pemilah hanya dibaca saat konveyor berjalan atau mode kalibrasi.
@@ -119,81 +138,89 @@ void sendReport(sr_category_t category, const char *item, bool ok) {
 }
 
 // ---------------------------------------------------------------------------
-// Pendorong (servo crank slider)
+// Pendorong (crank slider, servo 360°, berbasis waktu)
 // ---------------------------------------------------------------------------
-
-// Gerakkan servo menuju target, dibatasi SERVO_SPEED_DEG_S (0 = langsung).
-void moveServo(Pusher &p) {
-  if (SERVO_SPEED_DEG_S <= 0) {
-    p.angle = p.target;
-  } else {
-    const float step = SERVO_SPEED_DEG_S * kTickMs / 1000.0f;
-    if (p.angle < p.target) {
-      p.angle = p.angle + step > p.target ? p.target : p.angle + step;
-    } else if (p.angle > p.target) {
-      p.angle = p.angle - step < p.target ? p.target : p.angle - step;
-    }
-  }
-  const int deg = (int)lroundf(p.angle);
-  if (p.attached && deg != p.written) {
-    p.servo.write(deg);
-    p.written = deg;
-  }
-}
-
-void attachServo(uint8_t i) {
+void applyPulse(uint8_t i, uint32_t nowMs) {
   Pusher &p = pushers[i];
-  if (p.attached) return;
-  p.servo.setPeriodHertz(50);
-  p.servo.attach(kPusherPins[i], SERVO_MIN_US, SERVO_MAX_US);
-  p.servo.write(SERVO_HOME_DEG);  // servo sudah di posisi awal, tidak ada lonjakan
-  p.written = SERVO_HOME_DEG;
-  p.attached = true;
+  const uint16_t pulse = p.motion.pulseUs(kMotion[i]);
+  if (pulse) {
+    p.servo.writeMicroseconds(pulse);
+    return;
+  }
+  if (p.servo.attached()) p.servo.detach();
+  lastStopMs = nowMs;
+  settling = true;
 }
 
-void detachServo(Pusher &p) {
-  if (!SERVO_DETACH_WHEN_IDLE || !p.attached) return;
-  p.servo.detach();
-  p.attached = false;
-}
-
-// Wait: servo lain baru saja mulai bergerak, coba lagi pada tick berikutnya.
-PushResult startPush(uint8_t i, uint32_t nowMs) {
+// Satu pintu untuk pemilahan, tes manual, dan pemulihan setelah E-stop.
+bool runServo(uint8_t i, uint32_t nowMs, uint16_t jogMs = 0) {
+  if (estopFlag || settling) return false;
+  for (const auto &other : pushers) {
+    if (other.motion.running()) return false;
+  }
   Pusher &p = pushers[i];
-  if (p.phase != 0) return PushResult::Busy;
-  if (anyStarted && nowMs - lastStartMs < SERVO_START_GAP_MS) return PushResult::Wait;
-  attachServo(i);
-  p.target = SERVO_PUSH_DEG;
-  p.phase = 1;
-  p.phaseMs = nowMs;
-  lastStartMs = nowMs;
-  anyStarted = true;
-  return PushResult::Started;
+  if (!p.servo.attached()) {
+    p.servo.setPeriodHertz(50);
+    p.servo.attach(kPusherPins[i], SERVO_MIN_US, SERVO_MAX_US);
+    if (!p.servo.attached()) return false;
+  }
+  p.motion.start(kMotion[i], nowMs, jogMs);
+  applyPulse(i, nowMs);
+  return true;
 }
 
+// Dorongan biasa diselesaikan saat STOP. Pemulihan posisi bisa dibatalkan.
 void updatePushers(uint32_t nowMs) {
-  for (auto &p : pushers) {
-    const bool arrived = (int)lroundf(p.angle) == p.target;
-    if (p.phase == 1 && arrived && nowMs - p.phaseMs >= SERVO_PUSH_MS) {
-      p.target = SERVO_HOME_DEG;
-      p.phase = 2;
-      p.phaseMs = nowMs;
-    } else if (p.phase == 2 && arrived && nowMs - p.phaseMs >= SERVO_RETURN_MS) {
-      p.phase = 0;
-      detachServo(p);
-    }
-    moveServo(p);
+  if (settling && nowMs - lastStopMs >= SERVO_REST_MS) settling = false;
+  for (uint8_t i = 0; i < kPusherCount; i++) {
+    if (pushers[i].motion.update(kMotion[i], nowMs)) applyPulse(i, nowMs);
   }
 }
 
-// Pendorong yang sedang bergerak langsung kembali, lalu dilepas seperti biasa.
-void homeAllPushers(uint32_t nowMs) {
-  for (auto &p : pushers) {
-    if (p.phase == 0) continue;
-    p.target = SERVO_HOME_DEG;
-    p.phase = 2;
-    p.phaseMs = nowMs;
+// Hentikan langsung, tanpa menunggu fase netral.
+void pausePusher(uint8_t i, uint32_t stoppedAt) {
+  PusherMotion &motion = pushers[i].motion;
+  if (!motion.running()) return;
+  motion.interrupt(kMotion[i], stoppedAt);
+  applyPulse(i, stoppedAt);
+  Serial.printf("[SORT] pendorong %s berhenti, sisa mundur %lu ms\n",
+                kPusherNames[i], (unsigned long)motion.remainingMs);
+}
+
+// Hanya VS motor yang diputus. Hitung gerakan servo sampai PWM dilepas.
+void releaseAllPushers(uint32_t stoppedAt) {
+  bool clean = true;
+  for (uint8_t i = 0; i < kPusherCount; i++) {
+    pausePusher(i, stoppedAt);
+    if (pushers[i].motion.remainingMs) clean = false;
   }
+  homeIndex = -1;
+  homeRequest = false;
+  if (tests) xQueueReset(tests);
+  homed = clean;
+}
+
+// Hanya START yang boleh melanjutkan pemulihan setelah STOP atau E-stop.
+void updateHoming(uint32_t nowMs) {
+  if (!homeRequest) {
+    if (homeIndex >= 0) {
+      pausePusher(homeIndex, nowMs);
+      homeIndex = -1;
+    }
+    return;
+  }
+  for (const auto &p : pushers) {
+    if (p.motion.running()) return;
+  }
+  for (uint8_t i = 0; i < kPusherCount; i++) {
+    if (!pushers[i].motion.remainingMs) continue;
+    if (!runServo(i, nowMs)) return;
+    homeIndex = i;
+    return;
+  }
+  homeIndex = -1;
+  homed = true;
+  homeRequest = false;
 }
 
 // ---------------------------------------------------------------------------
@@ -207,10 +234,10 @@ int sharpMmFromMv(int mv) {
   return (int)lroundf(cm * 10.0f);
 }
 
-uint16_t medianSharp() {
-  uint16_t v[kSharpSamples];
-  memcpy(v, sharpBuf, sizeof v);
-  for (uint8_t a = 1; a < kSharpSamples; a++) {
+uint16_t medianSample(const uint16_t *samples) {
+  uint16_t v[kAdcSamples];
+  memcpy(v, samples, sizeof v);
+  for (uint8_t a = 1; a < kAdcSamples; a++) {
     const uint16_t x = v[a];
     int8_t b = a - 1;
     while (b >= 0 && v[b] > x) {
@@ -219,29 +246,13 @@ uint16_t medianSharp() {
     }
     v[b + 1] = x;
   }
-  return v[kSharpSamples / 2];
-}
-
-void readSensors(uint32_t nowMs) {
-  // PC817 menarik output ke LOW saat sensor proximity mendeteksi benda.
-  cur.inductive = digitalRead(INDUCTIVE_PIN) == LOW;
-  cur.capacitive = USE_CAPACITIVE && digitalRead(CAPACITIVE_PIN) == LOW;
-  cur.soilRaw = analogRead(SOIL_PIN);
-  cur.raindrop = USE_RAINDROP && digitalRead(RAINDROP_PIN) == RAINDROP_WET_LEVEL;
-  cur.bright = USE_LDR && digitalRead(LDR_PIN) == LDR_BRIGHT_LEVEL;
-
-  sharpBuf[sharpIdx] = (uint16_t)analogReadMilliVolts(SHARP_PIN);
-  sharpIdx = (sharpIdx + 1) % kSharpSamples;
-  cur.sharpMv = medianSharp();
-  cur.sharpMm = sharpMmFromMv(cur.sharpMv);
-  cur.sharpValid = cur.sharpMm >= kSharpMinMm && cur.sharpMm <= kSharpMaxMm;
-  if (cur.sharpValid) sharpValidMs = nowMs;
+  return v[kAdcSamples / 2];
 }
 
 // Sharp IR melihat benda?
 //  - mode samping: sinar setinggi ±45 mm terpotong (hanya benda tinggi).
 //  - mode atas: benda lebih tinggi dari SHARP_MIN_HEIGHT_MM.
-bool sharpSeesItem() {
+bool sharpTriggered() {
   if (!cur.sharpValid) return false;
   if (SHARP_SIDE_MOUNT) {
     return cur.sharpMm < SHARP_SIDE_EMPTY_DISTANCE_MM - SHARP_SIDE_TRIGGER_MM;
@@ -249,20 +260,57 @@ bool sharpSeesItem() {
   return cur.sharpMm < SHARP_BELT_DISTANCE_MM - SHARP_MIN_HEIGHT_MM;
 }
 
+bool stableInput(SensorFilter &filter, bool signal, uint32_t nowMs, const char *name) {
+  const bool wasStuck = filter.stuck;
+  const bool detected = filter.update(signal, nowMs);
+  if (filter.stuck != wasStuck) {
+    // Kanal macet yang dikeluarkan dari mask bukan tanda item selesai lewat.
+    if (filter.stuck && !SORT_MODE_PER_SENSOR && &filter != &filters.ldr) win.open = false;
+    Serial.printf("[SORT] %s %s\n", name, filter.stuck ? "aktif terus, diabaikan" : "normal kembali");
+  }
+  return detected;
+}
+
+void sampleAdc(uint8_t i) {
+  sharpBuf[i] = (uint16_t)analogReadMilliVolts(SHARP_PIN);
+  soilBuf[i] = analogRead(SOIL_PIN);
+  if (USE_LDR) ldrBuf[i] = analogRead(LDR_PIN);
+}
+
+void readSensors(uint32_t nowMs) {
+  cur.inductive = stableInput(filters.inductive,
+      USE_INDUCTIVE && digitalRead(INDUCTIVE_PIN) == INDUCTIVE_ACTIVE_LEVEL, nowMs, "induktif");
+  sampleAdc(adcIndex);
+  adcIndex = (adcIndex + 1) % kAdcSamples;
+  cur.ldrRaw = medianSample(ldrBuf);
+  cur.bright = stableInput(filters.ldr,
+      USE_LDR && filters.ldr.analogDetected(cur.ldrRaw, LDR_BRIGHT_RAW, LDR_BRIGHT_BELOW),
+      nowMs, "LDR");
+  cur.soilRaw = medianSample(soilBuf);
+  cur.wet = stableInput(filters.soil, cur.soilRaw > 0 && cur.soilRaw <= SOIL_WET_RAW,
+                        nowMs, "soil");
+  cur.sharpMv = medianSample(sharpBuf);
+  cur.sharpMm = sharpMmFromMv(cur.sharpMv);
+  cur.sharpValid = cur.sharpMm >= kSharpMinMm && cur.sharpMm <= kSharpMaxMm;
+  if (cur.sharpValid) {
+    sharpValidMs = nowMs;
+    sharpSeen = true;
+  }
+  cur.sharpObject = stableInput(filters.sharp, sharpTriggered(), nowMs, "Sharp IR");
+}
+
 // Tinggi benda dari Sharp IR (mm). Mode samping tidak mengukur tinggi:
 // sinar terpotong berarti benda minimal setinggi sensor (BOTTLE_MIN_HEIGHT_MM).
 int sharpHeightMm() {
-  if (SHARP_SIDE_MOUNT) return sharpSeesItem() ? BOTTLE_MIN_HEIGHT_MM : 0;
+  if (SHARP_SIDE_MOUNT) return cur.sharpObject ? BOTTLE_MIN_HEIGHT_MM : 0;
   return SHARP_BELT_DISTANCE_MM - cur.sharpMm;
 }
 
 uint8_t activeMask() {
   uint8_t m = 0;
-  if (sharpSeesItem()) m |= kSharp;
+  if (cur.sharpObject) m |= kSharp;
   if (cur.inductive) m |= kInductive;
-  if (cur.capacitive) m |= kCapacitive;
-  if (cur.soilRaw <= SOIL_WET_RAW) m |= kSoil;
-  if (cur.raindrop) m |= kRain;
+  if (cur.wet) m |= kSoil;
   return m;
 }
 
@@ -273,18 +321,18 @@ void finishItem(uint32_t nowMs) {
   const sr_result_t res = sr_classify(&win.f, &kRules);
   const uint32_t inZoneMs = win.lastMs - win.firstMs;
   Serial.printf(
-      "[ITEM] %s (%s) | tinggi=%dmm ldr=%d induktif=%d kapasitif=%d soil=%d hujan=%d | "
+      "[ITEM] %s (%s) | tinggi=%dmm ldr=%d induktif=%d soil=%d | "
       "di zona %lu ms, keputusan %lu ms setelah item lewat\n",
       sr_category_key(res.category), res.reason, win.f.height_mm, win.f.bright,
-      win.f.inductive, win.f.capacitive, win.f.soil_min_raw, win.f.raindrop,
+      win.f.inductive, win.f.soil_min_raw,
       (unsigned long)inZoneMs,
       (unsigned long)(nowMs - win.lastMs));
   if (calFlag) {
-    Serial.printf("CSV,%lu,%d,%d,%d,%d,%d,%d,%s,%s\n", (unsigned long)inZoneMs,
-                  win.f.height_mm, win.f.bright, win.f.inductive, win.f.capacitive,
-                  win.f.soil_min_raw, win.f.raindrop, sr_category_key(res.category), res.reason);
+    Serial.printf("CSV,%lu,%d,%d,%d,%d,%s,%s\n", (unsigned long)inZoneMs,
+                  win.f.height_mm, win.f.bright, win.f.inductive,
+                  win.f.soil_min_raw, sr_category_key(res.category), res.reason);
   }
-  if (!runningFlag) return;  // kalibrasi dengan konveyor berhenti: tidak didorong
+  if (!beltRunning) return;  // kalibrasi dengan konveyor berhenti: tidak didorong
 
   const int8_t p = pusherFor(res.category);
   const float distanceMm = p == kNoPusher ? BELT_END_DISTANCE_MM : kPusherDistanceMm[p];
@@ -316,14 +364,13 @@ void trackItem(uint32_t nowMs) {
     if (!win.open) {
       win.open = true;
       win.firstMs = nowMs;
-      win.f = sr_features_t{false, false, -1, false, 0, false};
+      win.f = sr_features_t{};
+      win.f.soil_min_raw = -1;
     }
     win.lastMs = nowMs;
     if (active & kInductive) win.f.inductive = true;
-    if (active & kCapacitive) win.f.capacitive = true;
-    if (active & kRain) win.f.raindrop = true;
     if (cur.bright) win.f.bright = true;
-    if (!(ignored & kSoil) && (win.f.soil_min_raw < 0 || cur.soilRaw < win.f.soil_min_raw)) {
+    if ((active & kSoil) && (win.f.soil_min_raw < 0 || cur.soilRaw < win.f.soil_min_raw)) {
       win.f.soil_min_raw = cur.soilRaw;
     }
     if (active & kSharp) {
@@ -331,12 +378,11 @@ void trackItem(uint32_t nowMs) {
       if (height > win.f.height_mm) win.f.height_mm = height;
     }
     if (nowMs - win.firstMs > ITEM_MAX_MS) {
-      Serial.printf("[SORT] sensor aktif terus > %d ms:%s%s%s%s%s. Diabaikan sampai normal; "
+      Serial.printf("[SORT] sensor aktif terus > %d ms:%s%s%s. Diabaikan sampai normal; "
                     "cek sampah tersangkut atau setelan sensor\n",
                     ITEM_MAX_MS, (active & kSharp) ? " SharpIR" : "",
                     (active & kInductive) ? " induktif" : "",
-                    (active & kCapacitive) ? " kapasitif" : "",
-                    (active & kSoil) ? " soil" : "", (active & kRain) ? " raindrop" : "");
+                    (active & kSoil) ? " soil" : "");
       ignored |= active;
       win.open = false;
     }
@@ -357,7 +403,7 @@ const uint16_t kStationDistanceMm[kPusherCount] = {STATION_ORGANIK_SENSOR_TO_PUS
                                                    STATION_LOGAM_SENSOR_TO_PUSHER_MM,
                                                    STATION_RECYCLABLE_SENSOR_TO_PUSHER_MM};
 // Urutan fisik di sabuk: logam (1), organik (0), recyclable (2).
-const char *const kStationSensor[kPusherCount] = {"soil/kapasitif", "induktif",
+const char *const kStationSensor[kPusherCount] = {"soil", "induktif",
                                                   "Sharp IR/LDR"};
 const sr_category_t kStationCategory[kPusherCount] = {SR_ORGANIK, SR_LOGAM, SR_RECYCLABLE};
 
@@ -371,29 +417,24 @@ struct Station {
 };
 Station stations[kPusherCount];
 
-bool organikWet() { return cur.soilRaw <= SOIL_WET_RAW; }
-
 // Kertas: pantulan laser kuat ke LDR di stasiun recyclable.
 bool ldrPaper() { return USE_LDR && STATION_RECYCLABLE_USE_LDR && cur.bright; }
 
 bool stationActive(uint8_t i) {
   switch (i) {
     case 0:
-      return organikWet() || (STATION_ORGANIK_USE_RAINDROP && cur.raindrop) ||
-             (USE_CAPACITIVE && STATION_ORGANIK_USE_CAPACITIVE && cur.capacitive);
+      return cur.wet;
     case 1:
       return cur.inductive;
     default:
-      return sharpSeesItem() || ldrPaper();
+      return cur.sharpObject || ldrPaper();
   }
 }
 
 const char *stationReason(uint8_t i) {
   if (i == 1) return "Logam (induktif)";
-  if (i == 2) return (ldrPaper() && !sharpSeesItem()) ? "Kertas (LDR)" : "Botol (tinggi)";
-  if (organikWet()) return "Organik (soil)";
-  if (STATION_ORGANIK_USE_RAINDROP && cur.raindrop) return "Organik (raindrop)";
-  return "Organik (kapasitif)";
+  if (i == 2) return (ldrPaper() && !cur.sharpObject) ? "Kertas (LDR)" : "Botol (tinggi)";
+  return "Organik (soil)";
 }
 
 void queueTransit(uint32_t dueMs, int8_t pusher, sr_category_t category, const char *reason) {
@@ -415,11 +456,11 @@ void fireStation(uint8_t i, uint32_t detectMs, uint32_t nowMs) {
   Serial.printf("[STASIUN] %s -> servo %s dalam %lu ms (%s)\n", kStationSensor[i],
                 kPusherNames[i], (unsigned long)travelMs, reason);
   if (calFlag) {
-    Serial.printf("CSV,%s,%lu,%d,%d,%d,%d,%d,%d\n", kPusherNames[i],
+    Serial.printf("CSV,%s,%lu,%d,%d,%d,%d\n", kPusherNames[i],
                   (unsigned long)(nowMs - st.sinceMs), st.maxHeight, cur.bright, cur.inductive,
-                  cur.capacitive, cur.soilRaw, cur.raindrop);
+                  cur.soilRaw);
   }
-  if (!runningFlag) return;  // kalibrasi dengan konveyor berhenti: tidak didorong
+  if (!beltRunning) return;  // kalibrasi dengan konveyor berhenti: tidak didorong
   queueTransit(detectMs + travelMs, (int8_t)i, kStationCategory[i], reason);
 }
 
@@ -430,7 +471,7 @@ void trackStations(uint32_t nowMs) {
       if (!st.active) {
         st.active = true;
         st.fired = false;
-        st.sinceMs = nowMs;
+        st.sinceMs = nowMs - STATION_MIN_ACTIVE_MS;
         st.maxHeight = 0;
       }
       st.lastActiveMs = nowMs;
@@ -447,7 +488,7 @@ void trackStations(uint32_t nowMs) {
         const int height = sharpHeightMm();
         if (height > st.maxHeight) st.maxHeight = height;
         if (st.maxHeight >= BOTTLE_MIN_HEIGHT_MM) fireStation(i, nowMs, nowMs);
-      } else if (nowMs - st.sinceMs >= STATION_MIN_ACTIVE_MS) {
+      } else {
         // Sharp IR dari samping: sinar terpotong sudah berarti benda tinggi.
         if (i == 2) st.maxHeight = BOTTLE_MIN_HEIGHT_MM;
         fireStation(i, st.sinceMs, nowMs);
@@ -466,11 +507,11 @@ void trackStations(uint32_t nowMs) {
       Serial.printf("[STASIUN] Sharp IR: benda rendah %d mm -> anorganik (ujung sabuk)\n",
                     st.maxHeight);
       if (calFlag) {
-        Serial.printf("CSV,anorganik,%lu,%d,%d,%d,%d,%d,%d\n",
+        Serial.printf("CSV,anorganik,%lu,%d,%d,%d,%d\n",
                       (unsigned long)(st.lastActiveMs - st.sinceMs), st.maxHeight, cur.bright,
-                      cur.inductive, cur.capacitive, cur.soilRaw, cur.raindrop);
+                      cur.inductive, cur.soilRaw);
       }
-      if (runningFlag) sendReport(SR_ANORGANIK, "Residu (rendah)", true);
+      if (beltRunning) sendReport(SR_ANORGANIK, "Residu (rendah)", true);
     }
   }
 }
@@ -490,14 +531,14 @@ void moveTransit(uint32_t nowMs) {
     }
     bool ok = true;
     if (t.pusher != kNoPusher) {
-      const PushResult r = startPush(t.pusher, nowMs);
-      if (r == PushResult::Wait && (int32_t)(nowMs - t.dueMs) <= PUSH_LATE_TOLERANCE_MS) {
-        i++;  // menunggu giliran servo lain, masih dalam toleransi
+      // Sabuk terus bergerak. Jangan dorong benda berikutnya jika telat.
+      ok = (int32_t)(nowMs - t.dueMs) <= PUSH_LATE_TOLERANCE_MS;
+      if (ok && !runServo(t.pusher, nowMs)) {
+        i++;  // tetap di antrean, termasuk permintaan untuk servo yang sama
         continue;
       }
-      ok = r == PushResult::Started;
-      if (!ok) Serial.printf("[SORT] pendorong %s %s, item terlewat\n", kPusherNames[t.pusher],
-                             r == PushResult::Busy ? "masih bergerak" : "tidak dapat giliran");
+      if (!ok) Serial.printf("[SORT] pendorong %s terlambat, item terlewat\n",
+                             kPusherNames[t.pusher]);
     }
     sendReport(t.category, t.reason, ok);
     for (uint8_t j = i + 1; j < transitCount; j++) transit[j - 1] = transit[j];
@@ -506,7 +547,7 @@ void moveTransit(uint32_t nowMs) {
 }
 
 void handleRunningChange() {
-  const bool running = runningFlag;
+  const bool running = beltRunning;
   if (running == wasRunning) return;
   wasRunning = running;
   if (running) {
@@ -523,20 +564,21 @@ void handleRunningChange() {
   transitCount = 0;
   win.open = false;
   resetStations();
-  homeAllPushers(millis());
+  // Saat STOP biasa, pendorong tetap menyelesaikan gerak bolak-baliknya.
 }
 
 void handleTestRequest(uint32_t nowMs) {
-  const int8_t req = testRequest;
-  if (req < 0) return;
-  testRequest = -1;
-  const PushResult r = startPush(req, nowMs);
-  if (r == PushResult::Wait) {
-    testRequest = req;  // tunggu giliran servo lain
-    return;
+  TestRequest req;
+  if (!tests || !homed || homeRequest || estopFlag || !xQueuePeek(tests, &req, 0)) return;
+  if (!runServo(req.index, nowMs, req.durationMs)) return;
+  xQueueReceive(tests, &req, 0);
+  if (req.durationMs) {
+    Serial.printf("[TES] geser %s %u ms\n", kPusherNames[req.index], req.durationMs);
+  } else {
+    const PusherConfig &cfg = kMotion[req.index];
+    Serial.printf("[TES] %s maju %u ms, jeda %u ms, mundur %u ms\n",
+                  kPusherNames[req.index], cfg.pushMs, SERVO_REVERSE_PAUSE_MS, cfg.returnMs);
   }
-  Serial.printf("[TES] pendorong %s %s\n", kPusherNames[req],
-                r == PushResult::Started ? "bergerak" : "masih bergerak, coba lagi");
 }
 
 void printCalibration(uint32_t nowMs) {
@@ -546,9 +588,9 @@ void printCalibration(uint32_t nowMs) {
     Serial.printf("[CAL] mode kalibrasi %s\n", cal ? "AKTIF" : "MATI");
     if (cal) {
       if (SORT_MODE_PER_SENSOR) {
-        Serial.println("CSV,servo,lama_ms,tinggi_mm,ldr_terang,induktif,kapasitif,soil_raw,raindrop");
+        Serial.println("CSV,servo,lama_ms,tinggi_mm,ldr_terang,induktif,soil_raw");
       } else {
-        Serial.println("CSV,lama_ms,tinggi_mm,ldr_terang,induktif,kapasitif,soil_raw,raindrop,kategori,alasan");
+        Serial.println("CSV,lama_ms,tinggi_mm,ldr_terang,induktif,soil_raw,kategori,alasan");
       }
     }
   }
@@ -557,27 +599,33 @@ void printCalibration(uint32_t nowMs) {
   char sharpText[56];
   if (cur.sharpValid && SHARP_SIDE_MOUNT) {
     snprintf(sharpText, sizeof sharpText, "sharp=%dmm (%s) %dmV", cur.sharpMm,
-             sharpSeesItem() ? "TERPOTONG" : "kosong", cur.sharpMv);
+             cur.sharpObject ? "TERPOTONG" : "kosong", cur.sharpMv);
   } else if (cur.sharpValid) {
     snprintf(sharpText, sizeof sharpText, "sharp=%dmm (tinggi %dmm) %dmV", cur.sharpMm,
              SHARP_BELT_DISTANCE_MM - cur.sharpMm, cur.sharpMv);
   } else {
     snprintf(sharpText, sizeof sharpText, "sharp=-- (%dmV, di luar 80-900 mm)", cur.sharpMv);
   }
-  Serial.printf("[CAL] %s | ldr=%d induktif=%d kapasitif=%d soil=%d raindrop=%d%s\n", sharpText,
-                cur.bright, cur.inductive, cur.capacitive, cur.soilRaw, cur.raindrop,
-                ignored ? " | ada sensor diabaikan" : "");
+  Serial.printf("[CAL] %s | ldr=%d induktif=%d soil=%d ldr_raw=%d%s\n", sharpText,
+                cur.bright, cur.inductive, cur.soilRaw,
+                cur.ldrRaw, ignored ? " | ada sensor diabaikan" : "");
 }
 
 // Nyalakan/matikan pembacaan sensor pemilah mengikuti status konveyor.
 void updateSensorPower() {
-  const bool want = runningFlag || calFlag;
+  const bool want = beltRunning || calFlag;
+  if (USE_LASER) digitalWrite(LASER_PIN, want && !estopFlag ? HIGH : LOW);
   if (want == sensorsOn) return;
   sensorsOn = want;
   if (want) {
     // Isi ulang buffer median agar nilai lama sebelum sensor mati tidak
     // dianggap benda.
-    for (auto &v : sharpBuf) v = (uint16_t)analogReadMilliVolts(SHARP_PIN);
+    filters = SensorFilters{};
+    sharpSeen = false;
+    ignored = 0;
+    for (uint8_t i = 0; i < kAdcSamples; i++) {
+      sampleAdc(i);
+    }
     Serial.println("[SORT] sensor pemilah AKTIF");
   } else {
     Serial.println("[SORT] sensor pemilah MATI (konveyor berhenti)");
@@ -586,10 +634,19 @@ void updateSensorPower() {
 
 void tick() {
   const uint32_t nowMs = millis();
+  // Flag hanya ditulis loop(), yang tidak bisa menyela task ini (core sama,
+  // prioritas lebih rendah), jadi nilainya tetap selama satu tick.
+  if (estopFlag) {
+    releaseAllPushers(nowMs);
+  } else {
+    updatePushers(nowMs);
+    updateHoming(nowMs);
+  }
+  beltRunning = runningFlag && !estopFlag && homed;
   updateSensorPower();
   if (sensorsOn) readSensors(nowMs);
   handleRunningChange();
-  if (runningFlag || calFlag) {
+  if (beltRunning || calFlag) {
     if (SORT_MODE_PER_SENSOR) {
       trackStations(nowMs);
     } else {
@@ -600,7 +657,6 @@ void tick() {
     resetStations();
   }
   moveTransit(nowMs);
-  updatePushers(nowMs);
   handleTestRequest(nowMs);
   printCalibration(nowMs);
 }
@@ -642,34 +698,29 @@ void task(void *) {
 }  // namespace
 
 void begin() {
+  tests = xQueueCreate(8, sizeof(TestRequest));
   reports = xQueueCreate(16, sizeof(Report));
 
-  pinMode(INDUCTIVE_PIN, INPUT);  // pull-up 10 kΩ eksternal
-  if (USE_CAPACITIVE) pinMode(CAPACITIVE_PIN, INPUT);
+  if (USE_INDUCTIVE) pinMode(INDUCTIVE_PIN, INPUT_PULLDOWN);  // PNP lewat konverter 3,3 V, idle LOW
+  // Servo sengaja tidak digerakkan saat boot: ESP32 bisa restart ketika petugas
+  // masih membersihkan mesin. Posisi awal harus diperiksa sebelum START.
+  Serial.printf("[SORT] %u pendorong diam sampai START\n", kPusherCount);
 
-  // Bawa servo ke posisi awal satu per satu, agar ketiganya tidak menarik arus
-  // puncak bersamaan saat alat dinyalakan.
-  for (uint8_t i = 0; i < kPusherCount; i++) {
-    attachServo(i);
-    delay(SERVO_STARTUP_STAGGER_MS);
-    detachServo(pushers[i]);
-  }
-  Serial.printf("[SORT] %u pendorong di posisi awal (dinyalakan bergiliran)\n", kPusherCount);
-
-  pinMode(LDR_PIN, INPUT);
-  pinMode(RAINDROP_PIN, INPUT);
+  pinMode(LASER_PIN, OUTPUT);
+  digitalWrite(LASER_PIN, LOW);
+  if (USE_LDR) analogSetPinAttenuation(LDR_PIN, ADC_11db);
   analogSetPinAttenuation(SHARP_PIN, ADC_11db);  // rentang 0–3,1 V
   analogSetPinAttenuation(SOIL_PIN, ADC_11db);
-  for (auto &v : sharpBuf) v = (uint16_t)analogReadMilliVolts(SHARP_PIN);
+  Serial.printf("[SORT] induktif GPIO%d %s\n", INDUCTIVE_PIN, USE_INDUCTIVE ? "aktif" : "mati");
   Serial.printf("[SORT] mode: %s\n", SORT_MODE_PER_SENSOR
-                    ? "satu sensor satu servo (induktif->logam, soil/kapasitif->organik, "
-                      "Sharp IR->recyclable)"
+                    ? "satu sensor satu servo (induktif->logam, soil->organik, "
+                      "Sharp IR/LDR->recyclable)"
                     : "zona gabungan + aturan sort_rules");
   Serial.printf("[SORT] Sharp IR dipasang %s\n", SHARP_SIDE_MOUNT
                     ? "di samping (sinar terpotong = benda tinggi)"
                     : "di atas (mengukur tinggi)");
-  Serial.printf("[SORT] sensor: Sharp IR GPIO%d, LDR %s, raindrop %s\n", SHARP_PIN,
-                USE_LDR ? "aktif" : "mati", USE_RAINDROP ? "aktif" : "mati");
+  Serial.printf("[SORT] sensor: Sharp IR GPIO%d, LDR %s\n", SHARP_PIN,
+                USE_LDR ? "aktif" : "mati");
 
   // Core 1 (APP_CPU), terpisah dari Wi-Fi/lwIP di core 0. Prioritas di atas
   // loop() (HTTPS, ultrasonik) sehingga request jaringan yang memblok tidak
@@ -682,19 +733,38 @@ void begin() {
 
 void setConveyorRunning(bool running) { runningFlag = running; }
 
+void setEstop(bool active) { estopFlag = active; }
+
+void requestHoming() { homeRequest = true; }
+
+void cancelHoming() {
+  if (tests) xQueueReset(tests);
+  homeRequest = false;
+}
+
+bool homingDone() { return homed && !homeRequest; }
+
 bool popReport(Report &out) {
   return reports != nullptr && xQueueReceive(reports, &out, 0) == pdTRUE;
 }
 
 void setCalibration(bool on) { calFlag = on; }
 
-void testPusher(uint8_t index) {
-  if (index < kPusherCount) testRequest = (int8_t)index;
+void testPusher(uint8_t index, uint16_t durMs) {
+  if (index >= kPusherCount) return;
+  const TestRequest req = {index, durMs};
+  if (estopFlag) {
+    Serial.println("[TES] ditolak: tombol darurat aktif atau menunggu RESET di mesin");
+  } else if (!homed) {
+    Serial.println("[TES] ditolak: pendorong menunggu pemulihan saat START");
+  } else if (!tests || !xQueueSend(tests, &req, 0)) {
+    Serial.println("[TES] ditolak: antrean penuh atau tidak tersedia");
+  }
 }
 
 // Sharp IR dianggap sehat jika pernah memberi pembacaan valid dalam 2 detik
 // terakhir (sabuk kosong pun terbaca ±SHARP_BELT_DISTANCE_MM).
-bool distanceSensorOk() { return millis() - sharpValidMs < 2000; }
+bool distanceSensorOk() { return sharpSeen && millis() - sharpValidMs < 2000; }
 
 bool sensorsActive() { return sensorsOn; }
 

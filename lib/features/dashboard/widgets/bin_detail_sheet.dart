@@ -81,7 +81,7 @@ class _BinDetailSheet extends StatelessWidget {
                         Text('Data unavailable', style: theme.textTheme.titleSmall),
                       const SizedBox(height: 10),
                       Text(
-                        c.deviceOnline
+                        c.binFresh(category)
                             ? 'Real-time · ${Fmt.lastUpdate(bin?.lastUpdated)}'
                             : 'Offline · Last update: '
                                 '${Fmt.lastUpdate(bin?.lastUpdated)}',

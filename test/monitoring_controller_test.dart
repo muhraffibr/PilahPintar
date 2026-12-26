@@ -115,6 +115,49 @@ void main() {
     expect(controller.notifications.first.type, NotificationType.connectionLost);
   });
 
+  test('pemilah offline, sensor volume tetap mengirim → data tong tetap real-time',
+      () async {
+    await _settle();
+    repo.setDeviceOnline(false);
+    now = now.add(const Duration(seconds: 40));
+    repo.addCapacity(WasteCategory.organik, 1); // hanya organik yang dikirim
+    await _settle(1100);
+
+    expect(controller.deviceOnline, isFalse);
+    expect(controller.overallState, OverallState.offline);
+    expect(controller.binFresh(WasteCategory.organik), isTrue);
+    expect(controller.binFresh(WasteCategory.logam), isFalse);
+    expect(controller.anyBinFresh, isTrue);
+
+    now = now.add(const Duration(seconds: 31));
+    await _settle(1100);
+    expect(controller.binFresh(WasteCategory.organik), isFalse);
+    expect(controller.anyBinFresh, isFalse);
+  });
+
+  test('hanya tong dengan data baru ikut ringkasan dan peringatan', () async {
+    await _settle();
+    now = now.add(const Duration(seconds: 31));
+    repo.addCapacity(WasteCategory.organik, 1);
+    await _settle();
+    expect(controller.allBinsFresh, isFalse);
+    expect(controller.binCategoriesAt(BinLevel.full), isEmpty);
+    expect(controller.countBinsAt(BinLevel.almostFull), 0);
+    expect(controller.levelFor(WasteCategory.anorganik), BinLevel.full);
+
+    final alerts = <AppNotification>[];
+    final sub = controller.alerts.listen(alerts.add);
+    await controller.updateSettings(controller.settings.copyWith(fullThreshold: 75));
+    await _settle();
+    expect(alerts, isEmpty); // Logam 78% sudah lama.
+    repo.addCapacity(WasteCategory.logam, 1);
+    await _settle();
+    expect(controller.binCategoriesAt(BinLevel.full), [WasteCategory.logam]);
+    expect(controller.countBinsAt(BinLevel.full), 1);
+    expect(alerts.single.category, WasteCategory.logam);
+    await sub.cancel();
+  });
+
   test('gangguan konveyor → state error + notifikasi', () async {
     await _settle();
     repo.simulateConveyorFault();

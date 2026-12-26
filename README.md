@@ -4,9 +4,9 @@ Aplikasi mobile (Flutter + Firebase) untuk memantau dan mengendalikan sistem
 pemilah sampah otomatis berbasis IoT di **SMA Negeri 1 Bandung**. Ini prototype
 akademik untuk proyek Teknik Komputer.
 
-Aplikasi **tidak punya login, signup, maupun akun pengguna**. Saat dibuka,
-aplikasi langsung masuk ke Dashboard, baik di mode Firebase maupun mode
-simulasi.
+Mode Firebase meminta login operator. Mode simulasi langsung membuka
+Dashboard dengan data contoh. Bluetooth hanya dipakai untuk mengatur Wi-Fi
+ESP32 saat mode pemasangan diaktifkan pada papan.
 
 ```
 ESP32 (sensor ultrasonik, IoT) ──► Firebase Realtime Database ──► Aplikasi
@@ -19,31 +19,19 @@ STM32F411CEU6 (konveyor) ◄── ESP32 ◄── commands/latest ◄── tom
 |---|---|
 | §5 Dashboard | Status sistem (ON/OFF, Connected/Disconnected, RUNNING/STOPPED), kapasitas 4 tempat sampah dengan status Normal/Hampir Penuh/Penuh, tombol START/STOP dengan dialog konfirmasi, statistik hari ini, donut chart dan bar chart, aktivitas terbaru |
 | §6 Riwayat | Filter Hari ini / 7 hari / 30 hari / Custom date, grafik volume per kategori, ringkasan total, daftar aktivitas. Ketuk tanggal untuk membuka **Detail Riwayat**, ketuk baris untuk detail satu kejadian |
-| §7 Pengaturan | Notifikasi on/off, Almost Full Threshold dan Full Threshold, mode gelap, pemantauan latar belakang (mode Firebase), info sistem, info aplikasi. Tidak ada menu login/logout/profil |
+| §7 Pengaturan | Notifikasi on/off, Almost Full Threshold dan Full Threshold, mode gelap, pemantauan latar belakang (mode Firebase), info sistem, info aplikasi. Keluar akun operator dan pengaturan Wi-Fi ESP32 pada mode Firebase |
 | §8 Notifikasi | Panel notifikasi dengan badge, tandai dibaca / tandai semua dibaca, push notification lokal + snackbar di dalam aplikasi |
 | §10 Real-time | Semua data berupa stream. Saat koneksi putus muncul banner `Offline — Last update: 12:43:21` dan nilai ditandai sebagai data terakhir |
 | §13 State | Loading, Online, Offline, System OFF, Warning, Full, Error |
 | §14 Empty state | "Belum ada data pemilahan.", "Tidak ada notifikasi baru.", "Menunggu koneksi ke perangkat." |
 | §15 Prototype data | Mode simulasi (default) dengan data 30 hari yang realistis dan data live yang terus berubah |
 
-## Pasang di HP (APK siap pakai)
+## Pasang di HP
 
-[`apk/PilahPintar-firebase-arm64.apk`](apk/PilahPintar-firebase-arm64.apk)
-(±19 MB) sudah terhubung ke proyek Firebase `paperiotesp32`.
-
-Aplikasi ini **hanya untuk HP Android 64-bit** (prosesor ARM 64-bit, Android
-7.0 ke atas). 
-
-- Unduh file APK ke HP, buka, lalu izinkan **Instal aplikasi tidak dikenal**.
-- Jika Play Protect memperingatkan, pilih **Detail lainnya → Tetap instal**.
-  Peringatan ini muncul karena APK ditandatangani dengan kunci pengembangan.
-- Sebelum ESP32 menyala, Dashboard menampilkan "Menunggu koneksi ke
-  perangkat.".
-
-Untuk membuat ulang APK setelah kode diubah, jalankan
-`.\tools\build_apk.ps1 -Firebase`. Skrip ini otomatis menimpa file di folder
-`apk/`, jadi tinggal commit dan push. Versi APK terlihat di aplikasi
-(**Pengaturan → Versi aplikasi**).
+Buat APK lokal untuk Android ARM64 lewat `.\tools\build_apk.ps1 -Firebase`
+setelah konfigurasi di bawah selesai. Hasilnya ada di `output/`.
+Jangan unggah APK, berkas biner firmware, atau konfigurasi lokal ke Git.
+Gunakan build dari sumber tepercaya dan periksa setiap peringatan Android.
 
 ## Menjalankan aplikasi (mode simulasi)
 
@@ -118,9 +106,8 @@ Ringkasnya:
 
 1. Salin `firebase_config.example.json` menjadi `firebase_config.json`, lalu
    isi nilainya dari Firebase Console. File ini tidak ikut ter-commit.
-2. Opsional: impor `firebase/seed_data.json` lewat Realtime Database →
-   **⋮ → Import JSON** untuk mencoba tanpa ESP32 (ganti dulu placeholder UID
-   di node `devices`).
+2. Ikuti [panduan akses](firebase/SECURITY.md) untuk menerapkan aturan
+   dan mendaftarkan akun operator dan perangkat secara terpisah.
 3. Jalankan atau build dengan konfigurasi tersebut:
 
    ```bash
@@ -241,7 +228,7 @@ Cakupan tes:
 - Agregasi riwayat (per jam/per hari).
 - Controller: notifikasi threshold, alur STOP → OFF/STOPPED, deteksi offline,
   dan gangguan konveyor.
-- Widget: aplikasi langsung membuka Dashboard tanpa login (sistem OFF saat
+- Widget mode simulasi: aplikasi langsung membuka Dashboard tanpa login (sistem OFF saat
   dibuka), dialog konfirmasi START/STOP, navigasi, dan switch mode gelap.
 - START ditolak perangkat (`reason` `LOCAL_RESET`) menampilkan "Reset tombol di
   mesin diperlukan".
@@ -251,17 +238,9 @@ Cakupan tes:
 Protokol UART firmware diuji terpisah dengan gcc, lihat
 [firmware/README.md](firmware/README.md#cara-parsing-kode-yang-sama-di-kedua-board).
 
-## Keamanan (catatan untuk tahap lanjut)
+## Keamanan
 
-Aplikasi tidak memakai login, jadi rules (`firebase/database.rules.json`)
-mengizinkan siapa pun membaca data dan menulis `commands`, `settings`, serta
-`notifications`, dengan validasi format. Node yang ditulis perangkat
-(`system_status`, `bins`, `sortings`) hanya boleh ditulis akun ESP32 yang
-UID-nya terdaftar di `/devices` (diisi dari Firebase Console). Akibatnya,
-siapa pun yang mengetahui URL database dapat mengirim START/STOP; risiko ini
-dikurangi oleh validasi rules dan keselamatan lokal di STM32 (tombol darurat
-dengan reset lokal). Tabel lengkap dan langkah pengujian di Rules Playground ada
-di [firmware/README.md](firmware/README.md#siapa-boleh-apa-databaserulesjson).
-Untuk penggunaan di luar prototype, aktifkan **Firebase App Check** atau
-tambahkan login agar hanya aplikasi resmi yang dapat mengirim perintah
-START/STOP.
+Hanya operator terdaftar yang boleh mengirim START/STOP. ESP32 menggunakan
+akun sendiri untuk melaporkan hasil, membaca perintah, dan mengonfirmasi
+status. Aturan harus diterapkan ke Realtime Database oleh admin. Lihat
+[panduan akses dan migrasi](firebase/SECURITY.md) sebelum menyalakan alat.

@@ -101,7 +101,7 @@ void main() {
   });
 
   test('commands/latest FAILED + reason dari \$NAK STM32', () {
-    // patchCommandStatus("FAILED", "LOCAL_RESET") setelah $NAK,START,LOCAL_RESET
+    // Hasil setelah $NAK,START,LOCAL_RESET
     final record = CommandRecord.tryFromMap({
       'command': 'START',
       'issued_at': serverTime,
