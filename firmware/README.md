@@ -786,5 +786,8 @@ ke arah tanda posisi awal sebelum sabuk berjalan.
 | ESP32 restart saat servo bergerak (`Brownout detector was triggered`) | Servo masih mengambil daya dari jalur ESP32. Pakai LM2596 kedua (5 V) terpisah dan kapasitor 1000 µF |
 
 **Koneksi Firebase.** Gunakan Arduino-ESP32 3.3.12 dengan bundel CA bawaan.
-Firmware menunggu sinkronisasi waktu NTP sebelum memverifikasi sertifikat
-HTTPS. Bila login belum dimulai, periksa koneksi internet, DNS dan NTP.
+Firmware mencoba NTP. Jika waktu belum tersedia, firmware memakai waktu
+kompilasi sebagai acuan awal untuk mengambil header Date melalui HTTPS
+tanpa kredensial dari www.google.com/generate_204. Login Firebase menunggu
+sinkronisasi dan memakai koneksi TLS tersendiri. Jika keduanya gagal, periksa
+akses internet, DNS, NTP dan tanggal kompilasi firmware.

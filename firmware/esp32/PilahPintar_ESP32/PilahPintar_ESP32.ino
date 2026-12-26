@@ -156,11 +156,12 @@ float lastReportedPct[BinSensors::kCount] = {-100, -100, -100, -100};
 // Utilitas
 // ---------------------------------------------------------------------------
 
-// Epoch milidetik dari NTP; 0 jika jam belum tersinkron.
+// Jangan pakai jam sementara untuk menilai usia perintah atau laporan.
+static volatile bool provisionalClock = false;
 uint64_t epochMs() {
   struct timeval tv;
   gettimeofday(&tv, nullptr);
-  if (tv.tv_sec < 1700000000) return 0;
+  if (provisionalClock || tv.tv_sec < 1700000000) return 0;
   return (uint64_t)tv.tv_sec * 1000ULL + tv.tv_usec / 1000;
 }
 
@@ -793,6 +794,41 @@ void printSorterTiming() {
 // ---------------------------------------------------------------------------
 // Task jaringan
 // ---------------------------------------------------------------------------
+// Sebagian jaringan memblokir UDP/NTP. Gunakan waktu build hanya untuk
+// membuka HTTPS tanpa kredensial. Setelah menerima Date, buat koneksi baru
+// ke Firebase sehingga sertifikat diperiksa lagi dengan waktu server.
+static bool syncHttpsClock() {
+  struct tm build = {};
+  if (!strptime(__DATE__ " " __TIME__, "%b %d %Y %H:%M:%S", &build)) return false;
+  const time_t floorTime = mktime(&build) - 86400;
+  if (!provisionalClock && epochMs()) return true;
+  provisionalClock = true;
+  struct timeval tv = {floorTime, 0};
+  settimeofday(&tv, nullptr);
+  WiFiClientSecure tls;
+  tls.useBuiltinCACertBundle();
+  HTTPClient http;
+  http.setReuse(false);
+  http.setTimeout(6000);
+  http.setConnectTimeout(6000);
+  if (!http.begin(tls, "https://www.google.com/generate_204")) return false;
+  const char *headers[] = {"Date"};
+  http.collectHeaders(headers, 1);
+  int code = http.GET();
+  String date = http.header("Date");
+  http.end();
+  struct tm utc = {};
+  if (code != 204 || !strptime(date.c_str(), "%a, %d %b %Y %H:%M:%S GMT", &utc)) {
+    Serial.printf("[FB] sinkronisasi HTTPS gagal (%d)\\n", code);
+    return false;
+  }
+  tv.tv_sec = mktime(&utc);
+  if (tv.tv_sec < floorTime || settimeofday(&tv, nullptr) != 0) return false;
+  provisionalClock = false;
+  Serial.println("[FB] waktu HTTPS siap");
+  return true;
+}
+
 void networkTick() {
   maintainWifi();
   if (WiFi.status() != WL_CONNECTED) return;
@@ -806,7 +842,13 @@ void networkTick() {
     configTime(0, 0, "pool.ntp.org", "time.google.com");
     timeStarted = true;
   }
-  if (!epochMs()) return;
+  static uint32_t lastClockTry = 0;
+  if (!epochMs()) {
+    if (millis() - lastClockTry < 20000) return;
+    lastClockTry = millis();
+    Serial.println("[FB] menunggu NTP, mencoba waktu HTTPS");
+    if (!syncHttpsClock()) return;
+  }
   const bool authOk = firebase.ensureAuth();
   firebaseReady = firebase.ready();
   if (!authOk) {
