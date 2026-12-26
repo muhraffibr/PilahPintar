@@ -131,7 +131,7 @@ yang terlihat seperti data real-time.
 Firmware contoh yang siap di-upload lewat Arduino IDE ada di folder
 [`firmware/`](firmware/README.md):
 
-- **ESP32 DevKitC V4**: pemilahan (VL53L1X, sensor induktif, kapasitif,
+- **ESP32 DevKitC V4**: pemilahan (Sharp IR, LDR, sensor induktif,
   soil moisture, 3 servo pendorong), sensor ultrasonik, laporan pemilahan,
   heartbeat, dan meneruskan START/STOP.
 - **STM32 Black Pill**: 2 motor konveyor dan perlindungan (tombol darurat).
@@ -156,7 +156,9 @@ Aturan penting untuk firmware:
 - **Deteksi offline memakai heartbeat.** Jika `system_status.last_updated` tidak
   berubah selama 15 detik, aplikasi menganggap perangkat offline
   (`AppConfig.deviceStaleAfter`). ESP32 harus memperbarui `last_updated`
-  secara berkala walaupun tidak ada perubahan lain.
+  secara berkala walaupun tidak ada perubahan lain. Notifikasi "Koneksi
+  terputus" baru dikirim bila perangkat tetap offline 30 detik lagi
+  (`AppConfig.connectionAlertDelay`), dan dihapus saat koneksi pulih.
 - **Perintah START/STOP.** ESP32 mendengarkan `commands/latest`. Saat ada
   perintah `PENDING` yang `issued_at`-nya kurang dari 30 detik, ESP32
   meneruskannya ke STM32, menulis `status: "DONE"` (atau `"FAILED"`), lalu

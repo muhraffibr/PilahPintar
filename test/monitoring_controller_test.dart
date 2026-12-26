@@ -1,4 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
+import 'package:trash_monitor/config/app_config.dart';
 import 'package:trash_monitor/data/mock/mock_trash_repository.dart';
 import 'package:trash_monitor/models/app_notification.dart';
 import 'package:trash_monitor/models/system_command.dart';
@@ -102,16 +103,21 @@ void main() {
     );
   });
 
-  test('heartbeat berhenti → offline + notifikasi connection lost', () async {
+  test('heartbeat berhenti → offline, notifikasi menyusul', () async {
     await _settle();
     repo.setDeviceOnline(false);
     now = now.add(const Duration(seconds: 20));
-    await _settle(1100); // menunggu tick 1 detik controller
+    await _settle(1500); // menunggu tick 1 detik controller
 
     expect(controller.deviceOnline, isFalse);
     expect(controller.overallState, OverallState.offline);
     expect(controller.canStart, isFalse);
     expect(controller.canStop, isFalse);
+    expect(controller.notifications.first.type,
+        isNot(NotificationType.connectionLost));
+
+    now = now.add(AppConfig.connectionAlertDelay);
+    await _settle(1500);
     expect(controller.notifications.first.type, NotificationType.connectionLost);
   });
 

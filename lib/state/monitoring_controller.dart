@@ -123,7 +123,15 @@ class MonitoringController extends ChangeNotifier {
   String? _deviceFailReason;
 
   bool _deviceOnline = false;
-  bool _deviceEverOnline = false;
+
+  /// Perangkat baru saja offline dan notifikasinya belum dikirim.
+  bool _lossPending = false;
+
+  /// Awal masa offline yang terlihat selama ponsel tersambung ke server.
+  DateTime? _offlineSince;
+
+  /// Notifikasi "Koneksi terputus" sudah dikirim dan koneksi belum pulih.
+  bool _lossAlerted = false;
   Set<WasteCategory> _freshBins = const {};
   bool _baselineReady = false;
   final Map<WasteCategory, BinLevel> _alertedLevel = {};
@@ -308,28 +316,55 @@ class MonitoringController extends ChangeNotifier {
   /// Mengembalikan `true` bila status online perangkat berubah.
   bool _evaluateDevice() {
     final online = _computeDeviceOnline();
-    if (online == _deviceOnline) return false;
-    final wasOnline = _deviceOnline;
+    final changed = online != _deviceOnline;
     _deviceOnline = online;
-    final stamp = (_system?.lastUpdated ?? _clock()).millisecondsSinceEpoch;
-    if (wasOnline && !online && _backendConnected) {
-      _raise(
-        id: 'CONNECTION_LOST_$stamp',
-        type: NotificationType.connectionLost,
-        message: 'Connection lost — sistem pemilah tidak mengirimkan data.',
-      );
-    } else if (!wasOnline && online && _deviceEverOnline) {
-      _raise(
-        id: 'INFO_conn_ok_$stamp',
-        type: NotificationType.info,
-        message: 'Koneksi ke perangkat pulih.',
-        push: false,
-        read: true,
-      );
+    if (online) {
+      if (changed) _onDeviceOnline();
+    } else {
+      if (changed) _lossPending = true;
+      _evaluateLossAlert();
     }
-    if (online) _deviceEverOnline = true;
-    return true;
+    return changed;
   }
+
+  void _onDeviceOnline() {
+    _lossPending = false;
+    _offlineSince = null;
+    // Juga menghapus sisa notifikasi dari sebelum aplikasi/service dimulai.
+    notificationService.clearConnectionLost();
+    if (!_lossAlerted) return;
+    _lossAlerted = false;
+    _raise(
+      id: 'INFO_conn_ok_$_deviceStamp',
+      type: NotificationType.info,
+      message: 'Koneksi ke perangkat pulih.',
+      push: false,
+      read: true,
+    );
+  }
+
+  /// Kirim "Koneksi terputus" bila perangkat tetap offline selama
+  /// [AppConfig.connectionAlertDelay]. Selama ponsel sendiri terputus dari
+  /// server, keadaan perangkat tidak diketahui sehingga hitungan diulang.
+  void _evaluateLossAlert() {
+    if (!_lossPending) return;
+    if (!_backendConnected) {
+      _offlineSince = null;
+      return;
+    }
+    final since = _offlineSince ??= _clock();
+    if (_clock().difference(since) < AppConfig.connectionAlertDelay) return;
+    _lossPending = false;
+    _lossAlerted = true;
+    _raise(
+      id: 'CONNECTION_LOST_$_deviceStamp',
+      type: NotificationType.connectionLost,
+      message: 'Connection lost — sistem pemilah tidak mengirimkan data.',
+    );
+  }
+
+  int get _deviceStamp =>
+      (_system?.lastUpdated ?? _clock()).millisecondsSinceEpoch;
 
   bool _isBinFresh(WasteBin bin) {
     if (!_backendConnected) return false;

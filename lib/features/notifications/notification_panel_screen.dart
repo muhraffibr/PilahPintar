@@ -145,22 +145,30 @@ class _NotificationTile extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 4),
-                Row(
-                  children: [
-                    Text(
-                      Fmt.lastUpdate(n.timestamp),
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: p.inkMuted,
-                        fontFeatures: tabularFigures,
-                      ),
-                    ),
-                    const Spacer(),
-                    if (!n.isRead)
+                // Wrap: petunjuk turun ke baris baru bila tidak muat (layar
+                // kecil, huruf besar, atau waktu yang memuat tanggal).
+                SizedBox(
+                  width: double.infinity,
+                  child: Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    spacing: 8,
+                    children: [
                       Text(
-                        'Ketuk untuk tandai dibaca',
-                        style: theme.textTheme.bodySmall?.copyWith(color: p.inkMuted),
+                        Fmt.lastUpdate(n.timestamp),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: p.inkMuted,
+                          fontFeatures: tabularFigures,
+                        ),
                       ),
-                  ],
+                      if (!n.isRead)
+                        Text(
+                          'Ketuk untuk tandai dibaca',
+                          style: theme.textTheme.bodySmall?.copyWith(
+                            color: p.inkMuted,
+                          ),
+                        ),
+                    ],
+                  ),
                 ),
               ],
             ),

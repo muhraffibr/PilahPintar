@@ -53,7 +53,7 @@ Future<void> main() async {
       await notifications.init();
       final auth = AuthService(FirebaseAuth.instance, db);
       runApp(
-        _AuthGate(
+        AuthGate(
           auth: auth,
           appBuilder: () => Provider<AuthService>.value(
             value: auth,
@@ -94,8 +94,8 @@ Widget _monitoringApp(
 
 /// Mode Firebase: tampilkan login sampai operator masuk. Sesi tersimpan,
 /// jadi login hanya diminta sekali sampai operator menekan Keluar.
-class _AuthGate extends StatelessWidget {
-  const _AuthGate({required this.auth, required this.appBuilder});
+class AuthGate extends StatelessWidget {
+  const AuthGate({super.key, required this.auth, required this.appBuilder});
 
   final AuthService auth;
   final Widget Function() appBuilder;

@@ -3,7 +3,7 @@ description: >-
   Aplikasi mobile untuk memantau dan mengendalikan sistem pemilah sampah
   otomatis berbasis IoT SMA Negeri 1 Bandung.
 publish_to: 'none'
-version: 1.0.0+4
+version: 1.0.0+5
 
 environment:
   sdk: ^3.10.0

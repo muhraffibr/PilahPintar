@@ -24,6 +24,10 @@ class NotificationService {
   /// 10000+ agar tidak bentrok dengan notifikasi tetap service (9001).
   static int androidIdFor(String id) => 10000 + (id.hashCode & 0x3fffffff);
 
+  /// "Koneksi terputus" memakai satu ID tetap: kejadian baru menimpa yang
+  /// lama, dan [clearConnectionLost] menghapusnya saat koneksi pulih.
+  static const connectionLostId = 9002;
+
   static const _channelId = 'system_alerts';
   static const _channelName = 'Peringatan sistem pemilah';
   static const _channelDescription =
@@ -54,7 +58,9 @@ class NotificationService {
     if (!_ready) return;
     try {
       await _plugin.show(
-        id: androidIdFor(notification.id),
+        id: notification.type == NotificationType.connectionLost
+            ? connectionLostId
+            : androidIdFor(notification.id),
         title: notification.type.title,
         body: notification.message,
         notificationDetails: const NotificationDetails(
@@ -69,6 +75,16 @@ class NotificationService {
       );
     } catch (e) {
       debugPrint('Gagal menampilkan notifikasi: $e');
+    }
+  }
+
+  /// Hapus "Koneksi terputus" dari panel notifikasi HP.
+  Future<void> clearConnectionLost() async {
+    if (!_ready) return;
+    try {
+      await _plugin.cancel(id: connectionLostId);
+    } catch (e) {
+      debugPrint('Gagal menghapus notifikasi: $e');
     }
   }
 }
